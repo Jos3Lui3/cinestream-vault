@@ -321,10 +321,24 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
                   setFeedbackMsg(
                     '¡Cuenta de Google conectada! La sincronización automática en la nube ya está activa.'
                   );
-                } catch {
-                  setErrorMsg(
-                    'No se pudo completar el inicio de sesión con Google. Si el navegador bloqueó la ventana emergente, permite popups e inténtalo de nuevo.'
-                  );
+                } catch (err: unknown) {
+                  const code =
+                    typeof err === 'object' && err !== null && 'code' in err
+                      ? String((err as { code?: string }).code || '')
+                      : '';
+                  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+                    setErrorMsg('Se cerró la ventana de Google antes de terminar el inicio de sesión.');
+                  } else if (code === 'auth/unauthorized-domain') {
+                    setErrorMsg(
+                      'Este dominio aún no está autorizado en Firebase Authentication (auth/unauthorized-domain).'
+                    );
+                  } else if (code === 'auth/network-request-failed') {
+                    setErrorMsg('Sin conexión estable para conectar con Google. Revisa tu Wi-Fi o datos.');
+                  } else {
+                    setErrorMsg(
+                      `No se pudo completar el inicio de sesión con Google${code ? ` (${code})` : ''}. Inténtalo de nuevo.`
+                    );
+                  }
                 } finally {
                   setIsGoogleBusy(false);
                 }

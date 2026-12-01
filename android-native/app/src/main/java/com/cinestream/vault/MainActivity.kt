@@ -47,11 +47,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var authPopupContainer: LinearLayout
     private lateinit var errorOverlay: LinearLayout
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var authPopupDialog: Dialog? = null
+    private var activePopupWebView: WebView? = null
     private var lastBackPressMs: Long = 0L
 
     private val isFireOrAndroidTv: Boolean by lazy {
@@ -159,15 +160,25 @@ class MainActivity : AppCompatActivity() {
             ".m3u8", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s"
         )
 
-        // Trusted Google Auth / Firebase popup domains allowed inside OAuth modal
+        // Trusted Google Auth / Firebase popup domains allowed inside OAuth overlay
         private val AUTH_POPUP_HOSTS = listOf(
             "accounts.google.com",
             "accounts.youtube.com",
             "apis.google.com",
             "firebaseapp.com",
+            "web.app",
             "google.com",
-            "googleusercontent.com"
+            "googleusercontent.com",
+            "gstatic.com",
+            "googleapis.com",
+            "firebase.google.com",
+            "g.co",
+            "run.app"
         )
+
+        // Firefox Mobile UA so Google OAuth never rejects Android WebView (disallowed_useragent)
+        private const val GOOGLE_AUTH_USER_AGENT =
+            "Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -202,9 +213,20 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        authPopupContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#090A0F"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         errorOverlay = buildErrorOverlay()
 
         rootContainer.addView(webView)
+        rootContainer.addView(authPopupContainer)
         rootContainer.addView(errorOverlay)
         rootContainer.addView(fullscreenContainer)
         setContentView(rootContainer)
@@ -214,7 +236,7 @@ class MainActivity : AppCompatActivity() {
         insetsController.isAppearanceLightStatusBars = false
         insetsController.isAppearanceLightNavigationBars = false
 
-        // Strictly constrain WebView between status bar (top) and navigation bar / keyboard (bottom)
+        // Strictly constrain WebView & Auth overlay between status bar (top) and navigation bar / keyboard (bottom)
         // so Samsung/Android < O ||| buttons NEVER overlap La App's bottom navigation tabs!
         if (!isFireOrAndroidTv) {
             ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
@@ -223,16 +245,18 @@ class MainActivity : AppCompatActivity() {
                         WindowInsetsCompat.Type.displayCutout() or
                         WindowInsetsCompat.Type.ime()
                 )
-                val lp = (webView.layoutParams as? FrameLayout.LayoutParams)
-                    ?: FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                if (lp.leftMargin != bars.left || lp.topMargin != bars.top ||
-                    lp.rightMargin != bars.right || lp.bottomMargin != bars.bottom
-                ) {
-                    lp.setMargins(bars.left, bars.top, bars.right, bars.bottom)
-                    webView.layoutParams = lp
+                listOf(webView, authPopupContainer).forEach { targetView ->
+                    val lp = (targetView.layoutParams as? FrameLayout.LayoutParams)
+                        ?: FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    if (lp.leftMargin != bars.left || lp.topMargin != bars.top ||
+                        lp.rightMargin != bars.right || lp.bottomMargin != bars.bottom
+                    ) {
+                        lp.setMargins(bars.left, bars.top, bars.right, bars.bottom)
+                        targetView.layoutParams = lp
+                    }
                 }
                 WindowInsetsCompat.CONSUMED
             }
@@ -417,7 +441,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
-            // Support Google Sign-In / Firebase Auth popup windows cleanly while blocking ad popups!
+            // Support Google Sign-In / Firebase Auth popup windows natively inside Activity while silently blocking ad popups!
             @SuppressLint("SetJavaScriptEnabled")
             override fun onCreateWindow(
                 view: WebView?,
@@ -425,50 +449,124 @@ class MainActivity : AppCompatActivity() {
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
+                closeAuthPopup()
+
                 val popupWebView = WebView(this@MainActivity).apply {
+                    setBackgroundColor(Color.parseColor("#FFFFFF"))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f
+                    )
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
                     settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.userAgentString = webView.settings.userAgentString
+                    settings.setSupportMultipleWindows(true)
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.userAgentString = GOOGLE_AUTH_USER_AGENT
                 }
-                CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true)
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(popupWebView, true)
 
-                val dialog = Dialog(this@MainActivity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-                dialog.setContentView(popupWebView)
+                val statusLabel = TextView(this@MainActivity).apply {
+                    text = "Conectando con Google..."
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    )
+                }
+
+                val cancelBtn = Button(this@MainActivity).apply {
+                    text = "Cancelar"
+                    setTextColor(Color.parseColor("#090A0F"))
+                    setBackgroundColor(Color.parseColor("#F59E0B"))
+                    setPadding(28, 12, 28, 12)
+                    setOnClickListener { closeAuthPopup() }
+                }
+
+                val headerBar = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#11141E"))
+                    setPadding(32, 20, 24, 20)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    addView(statusLabel)
+                    addView(cancelBtn)
+                }
+
+                fun isAllowedAuthUrl(rawUrl: String?): Boolean {
+                    if (rawUrl.isNullOrBlank() || rawUrl.startsWith("about:")) return true
+                    val parsed = Uri.parse(rawUrl)
+                    val scheme = parsed.scheme?.lowercase() ?: ""
+                    if (scheme != "http" && scheme != "https") return false
+                    val host = parsed.host?.lowercase() ?: ""
+                    if (host.isEmpty()) return true
+                    if (BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }) return false
+                    val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+                    return host == baseHost ||
+                        AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
+                }
 
                 popupWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         v: WebView?,
                         req: WebResourceRequest?
                     ): Boolean {
-                        val host = req?.url?.host?.lowercase() ?: ""
-                        val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
-                        val allowed = host == baseHost ||
-                            AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
-                        if (!allowed) {
-                            // Silently drop unwanted ad popups
-                            dialog.dismiss()
+                        val urlStr = req?.url?.toString()
+                        if (!isAllowedAuthUrl(urlStr)) {
+                            closeAuthPopup()
                             return true
                         }
+                        if (!urlStr.isNullOrBlank() && !urlStr.startsWith("about:")) {
+                            authPopupContainer.visibility = View.VISIBLE
+                        }
                         return false
+                    }
+
+                    override fun onPageStarted(
+                        v: WebView?,
+                        url: String?,
+                        favicon: android.graphics.Bitmap?
+                    ) {
+                        super.onPageStarted(v, url, favicon)
+                        if (!isAllowedAuthUrl(url)) {
+                            closeAuthPopup()
+                            return
+                        }
+                        if (!url.isNullOrBlank() && !url.startsWith("about:")) {
+                            authPopupContainer.visibility = View.VISIBLE
+                            statusLabel.text = "Iniciar sesión con Google"
+                        }
+                    }
+
+                    override fun onPageFinished(v: WebView?, url: String?) {
+                        super.onPageFinished(v, url)
+                        CookieManager.getInstance().flush()
                     }
                 }
 
                 popupWebView.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(window: WebView?) {
-                        dialog.dismiss()
+                        closeAuthPopup()
                     }
                 }
 
-                dialog.setOnDismissListener {
-                    popupWebView.destroy()
-                    if (authPopupDialog === dialog) {
-                        authPopupDialog = null
-                    }
-                }
-
-                authPopupDialog = dialog
-                dialog.show()
+                authPopupContainer.removeAllViews()
+                authPopupContainer.addView(headerBar)
+                authPopupContainer.addView(popupWebView)
+                activePopupWebView = popupWebView
+                // Keep hidden until first allowed auth URL starts loading (prevents any white flash for blocked ad popups)
+                authPopupContainer.visibility = View.GONE
 
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                 transport?.webView = popupWebView
@@ -476,6 +574,17 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         }
+    }
+
+    private fun closeAuthPopup() {
+        authPopupContainer.visibility = View.GONE
+        authPopupContainer.removeAllViews()
+        activePopupWebView?.apply {
+            stopLoading()
+            destroy()
+        }
+        activePopupWebView = null
+        CookieManager.getInstance().flush()
     }
 
     private fun exitCustomFullscreen() {
@@ -512,8 +621,13 @@ class MainActivity : AppCompatActivity() {
                     exitCustomFullscreen()
                     return
                 }
-                if (authPopupDialog?.isShowing == true) {
-                    authPopupDialog?.dismiss()
+                if (authPopupContainer.visibility == View.VISIBLE || activePopupWebView != null) {
+                    val popup = activePopupWebView
+                    if (popup != null && popup.canGoBack()) {
+                        popup.goBack()
+                    } else {
+                        closeAuthPopup()
+                    }
                     return
                 }
 
@@ -666,7 +780,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        authPopupDialog?.dismiss()
+        closeAuthPopup()
         webView.destroy()
         super.onDestroy()
     }
