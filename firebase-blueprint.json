@@ -1,0 +1,543 @@
+{
+  "entities": {
+    "UserVault": {
+      "title": "UserVault",
+      "description": "Private root vault document storing synced app preferences, active streaming domain, shield level, anime domain, TV cast queue, and connected device list for a verified user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID of the vault owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name shown across devices."
+        },
+        "activeDomain": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Active streaming mirror domain for El Sitio."
+        },
+        "autoSwitchDomain": {
+          "type": "boolean",
+          "description": "Whether La App automatically switches mirrors if one fails."
+        },
+        "adShieldLevel": {
+          "type": "string",
+          "enum": ["firefox_native", "proxy", "strict"],
+          "description": "Active anti-ad playback shield mode."
+        },
+        "animeExternalDomain": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256,
+          "description": "User-saved external Anime mirror URL."
+        },
+        "uiLanguage": {
+          "type": "string",
+          "enum": ["es", "en", "pt"],
+          "description": "Preferred interface language."
+        },
+        "subtitleLanguage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Preferred subtitle language label."
+        },
+        "subtitleDsLang": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "ISO code for embedded subtitles."
+        },
+        "subtitleFontSize": {
+          "type": "string",
+          "enum": ["normal", "large", "tv"],
+          "description": "Subtitle font size preset."
+        },
+        "activeProfileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Currently selected household profile ID."
+        },
+        "tvCastImdbId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Optional queued IMDb ID sent to Fire Stick TV."
+        },
+        "tvCastTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Optional queued title sent to Fire Stick TV."
+        },
+        "tvCastType": {
+          "type": "string",
+          "enum": ["none", "movie", "series"],
+          "description": "Optional queued media type sent to Fire Stick TV."
+        },
+        "tvCastSeason": {
+          "type": "number",
+          "description": "Optional queued season number for TV cast."
+        },
+        "tvCastEpisode": {
+          "type": "number",
+          "description": "Optional queued episode number for TV cast."
+        },
+        "tvCastSentBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Device label that sent the TV cast item."
+        },
+        "deviceNames": {
+          "type": "array",
+          "description": "Bounded list (max 15) of connected device labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "activeDomain",
+        "autoSwitchDomain",
+        "adShieldLevel",
+        "animeExternalDomain",
+        "uiLanguage",
+        "subtitleLanguage",
+        "subtitleDsLang",
+        "subtitleFontSize",
+        "activeProfileId",
+        "deviceNames",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchProgressDoc": {
+      "title": "WatchProgressDoc",
+      "description": "Resume playback state for a single movie or series title owned by a verified user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable UID of the document owner."
+        },
+        "imdbId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "IMDb or catalog identifier of the title."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Movie or series title."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["movie", "series"],
+          "description": "Content type."
+        },
+        "season": {
+          "type": "number",
+          "description": "Current season number for series."
+        },
+        "episode": {
+          "type": "number",
+          "description": "Current episode number for series."
+        },
+        "episodeTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180,
+          "description": "Current episode title if available."
+        },
+        "progressPercent": {
+          "type": "number",
+          "description": "Playback completion percentage (0-100)."
+        },
+        "elapsedSeconds": {
+          "type": "number",
+          "description": "Elapsed playback seconds."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Estimated total duration in seconds."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Name of the device that recorded progress."
+        },
+        "posterUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512,
+          "description": "Poster image URL."
+        },
+        "year": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Release year string."
+        },
+        "imdbRating": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "IMDb rating string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "imdbId",
+        "title",
+        "type",
+        "progressPercent",
+        "elapsedSeconds",
+        "durationSeconds",
+        "deviceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomListDoc": {
+      "title": "CustomListDoc",
+      "description": "User-created media list containing bounded IMDb IDs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "iconName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "itemIds": {
+          "type": "array",
+          "description": "Bounded list (max 250) of IMDb IDs in this list."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "description",
+        "iconName",
+        "itemIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchedSeriesDoc": {
+      "title": "WatchedSeriesDoc",
+      "description": "Watched episode keys (e.g. S1E2) for a single series.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imdbId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "episodes": {
+          "type": "array",
+          "description": "Bounded list (max 500) of episode keys."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "imdbId", "episodes", "createdAt", "updatedAt"]
+    },
+    "CustomSagaDoc": {
+      "title": "CustomSagaDoc",
+      "description": "User-added custom movie saga with structured sub-levels.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Fantasía", "Ciencia Ficción", "Acción", "Superhéroes", "Animación", "Terror", "Clásicos", "Suspense"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 320
+        },
+        "coverImdbId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "popularityRank": {
+          "type": "number"
+        },
+        "genres": {
+          "type": "array",
+          "description": "Bounded list (max 10) of genre names."
+        },
+        "subLevels": {
+          "type": "array",
+          "description": "Bounded list (max 15) of saga sub-level maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "title",
+        "category",
+        "description",
+        "coverImdbId",
+        "popularityRank",
+        "genres",
+        "subLevels",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SportsSourceDoc": {
+      "title": "SportsSourceDoc",
+      "description": "User-saved live sports web portal or direct .m3u8 stream source.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 512,
+          "pattern": "^https?://.+"
+        },
+        "backupUrls": {
+          "type": "array",
+          "description": "Bounded list (max 8) of backup mirror URLs."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "blocksIframe": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "url",
+        "backupUrls",
+        "category",
+        "blocksIframe",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HouseholdProfileDoc": {
+      "title": "HouseholdProfileDoc",
+      "description": "Household viewing profile with optional Kids Mode and hashed PIN.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarColor": {
+          "type": "string",
+          "enum": ["amber", "teal", "indigo", "rose", "emerald"]
+        },
+        "isKidsMode": {
+          "type": "boolean"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "avatarColor",
+        "isKidsMode",
+        "pinHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserVault" },
+      "description": "Root private vault preferences and active streaming configuration for a verified user."
+    },
+    "/users/{userId}/watchProgress/{imdbId}": {
+      "schema": { "$ref": "#/entities/WatchProgressDoc" },
+      "description": "Per-title watch progress and resume state synced across devices."
+    },
+    "/users/{userId}/customLists/{listId}": {
+      "schema": { "$ref": "#/entities/CustomListDoc" },
+      "description": "User-curated IMDb collections and watchlists."
+    },
+    "/users/{userId}/watchedSeries/{imdbId}": {
+      "schema": { "$ref": "#/entities/WatchedSeriesDoc" },
+      "description": "Per-series watched episode markers."
+    },
+    "/users/{userId}/customSagas/{sagaId}": {
+      "schema": { "$ref": "#/entities/CustomSagaDoc" },
+      "description": "User-discovered custom movie sagas synced across devices."
+    },
+    "/users/{userId}/sportsSources/{sourceId}": {
+      "schema": { "$ref": "#/entities/SportsSourceDoc" },
+      "description": "User-saved sports web portals and direct .m3u8 live stream URLs."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/HouseholdProfileDoc" },
+      "description": "Household viewing profiles (Kids Mode & PIN lock hashes)."
+    }
+  }
+}

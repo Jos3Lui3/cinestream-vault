@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CineStreamVault" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/obsidian_bg</item>
+        <item name="android:statusBarColor">@color/obsidian_bg</item>
+        <item name="android:navigationBarColor">@color/obsidian_bg</item>
+        <item name="colorPrimary">@color/amber_accent</item>
+        <item name="colorAccent">@color/amber_accent</item>
+    </style>
+
+    <color name="obsidian_bg">#090A0F</color>
+    <color name="amber_accent">#F59E0B</color>
+</resources>

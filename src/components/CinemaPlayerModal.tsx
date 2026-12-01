@@ -1,0 +1,1562 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Captions,
+  Download,
+  ExternalLink,
+  FastForward,
+  Heart,
+  Languages,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RefreshCw,
+  Rewind,
+  ShieldCheck,
+  SkipForward,
+  SlidersHorizontal,
+  Tv,
+  Upload,
+  Volume2,
+  VolumeX
+} from 'lucide-react';
+import {
+  buildVidSrcEmbedUrl,
+  EpisodeInfo,
+  formatSecondsToTimestamp,
+  MediaItem
+} from '../data/imdbCatalog';
+import { MovieSaga } from '../data/movieSagas';
+import {
+  parseSrtOrVtt,
+  serializeCuesToSrt,
+  SubtitleCue,
+  SubtitleTrack
+} from '../utils/subtitleParser';
+import { AdShieldMode, DomainMirror, WatchProgressEntry } from '../../server';
+import { SimilarTitlesSection } from './SimilarTitlesSection';
+
+interface CinemaPlayerModalProps {
+  item: MediaItem;
+  activeDomain: string;
+  mirrors: DomainMirror[];
+  adShieldLevel: AdShieldMode;
+  initialProgress?: WatchProgressEntry;
+  deviceLabel: string;
+  onClose: () => void;
+  onChangeDomain: (domain: string) => void;
+  onAutoRotateDomain: () => Promise<void>;
+  onChangeAdShield: (level: AdShieldMode) => void;
+  onSaveProgress: (entry: WatchProgressEntry) => void;
+  onToggleListMembership: (listId: string, imdbId: string) => void;
+  watchedEpisodeKeys?: string[];
+  onToggleEpisodeWatched?: (
+    imdbId: string,
+    season: number,
+    episode: number,
+    forceWatched?: boolean
+  ) => void;
+  favoriteListId?: string;
+  isFavorite: boolean;
+  defaultSubtitleLang?: string;
+  defaultDsLang?: string;
+  defaultSubFontSize?: 'normal' | 'large' | 'tv';
+  catalog?: MediaItem[];
+  sagas?: MovieSaga[];
+  onSelectSimilarMedia?: (nextItem: MediaItem) => void;
+  onPlaySimilarMedia?: (nextItem: MediaItem) => void;
+  onOpenQuickActions?: (nextItem: MediaItem) => void;
+  onRegisterCatalogItems?: (items: MediaItem[]) => void;
+}
+
+interface RemoteSubtitleResult {
+  id: string;
+  label: string;
+  language: string;
+  langCode: string;
+  source: string;
+  srtContent?: string;
+  downloadUrl?: string;
+}
+
+const TARGET_LANGUAGES = [
+  'Español',
+  'Español (Latinoamérica)',
+  'Español (España)',
+  'Portugués',
+  'Francés',
+  'Italiano',
+  'Alemán',
+  'Inglés'
+];
+
+export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
+  item,
+  activeDomain,
+  mirrors,
+  adShieldLevel,
+  initialProgress,
+  deviceLabel,
+  onClose,
+  onChangeDomain,
+  onAutoRotateDomain,
+  onChangeAdShield,
+  onSaveProgress,
+  onToggleListMembership,
+  watchedEpisodeKeys = [],
+  onToggleEpisodeWatched,
+  favoriteListId,
+  isFavorite,
+  defaultSubtitleLang = 'Español',
+  defaultDsLang = 'es,en',
+  defaultSubFontSize = 'large',
+  catalog = [],
+  sagas,
+  onSelectSimilarMedia,
+  onPlaySimilarMedia,
+  onOpenQuickActions,
+  onRegisterCatalogItems
+}) => {
+  const [season, setSeason] = useState<number>(initialProgress?.season || 1);
+  const [episode, setEpisode] = useState<number>(initialProgress?.episode || 1);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(
+    initialProgress?.elapsedSeconds || 0
+  );
+  const [resumeStartAt, setResumeStartAt] = useState<number>(
+    initialProgress?.elapsedSeconds || 0
+  );
+  const [durationSeconds, setDurationSeconds] = useState<number>(
+    initialProgress?.durationSeconds || (item.type === 'series' ? 3480 : 9000)
+  );
+  const [iframeKey, setIframeKey] = useState<number>(0);
+  const [isTheaterFullscreen, setIsTheaterFullscreen] = useState<boolean>(false);
+  const [isRotatingMirror, setIsRotatingMirror] = useState<boolean>(false);
+  const [syncConfirmedToast, setSyncConfirmedToast] = useState<boolean>(false);
+  const [customSeasonCount] = useState<number>(item.totalSeasons || 1);
+
+  // Official vidsrc.sh postMessage Event & External Remote Control State
+  const [livePlayerStatus, setLivePlayerStatus] = useState<
+    'idle' | 'playing' | 'paused' | 'completed' | 'seeked'
+  >('idle');
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [dsLangPriority, setDsLangPriority] = useState<string>(defaultDsLang);
+  const [nativeSubUrl, setNativeSubUrl] = useState<string | undefined>(undefined);
+  const [nativeSubLabel, setNativeSubLabel] = useState<string | undefined>(undefined);
+  const [nativeSubLang, setNativeSubLang] = useState<string | undefined>(undefined);
+
+  // On-demand Subtitle Search, AI Translation & Optional Overlay State
+  // By default, El Sitio's own native subtitles (ds_lang) are used cleanly with ZERO clutter on the video.
+  const [availableSubtitles, setAvailableSubtitles] = useState<RemoteSubtitleResult[]>([]);
+  const [isSearchingSubs, setIsSearchingSubs] = useState<boolean>(false);
+  const [isLoadingSubTrack, setIsLoadingSubTrack] = useState<boolean>(false);
+  const [activeSubTrack, setActiveSubTrack] = useState<SubtitleTrack | null>(null);
+  const [showFloatingSubOverlay, setShowFloatingSubOverlay] = useState<boolean>(false);
+  const [subClockRunning, setSubClockRunning] = useState<boolean>(false);
+  const [subClockSeconds, setSubClockSeconds] = useState<number>(0);
+  const [subOffsetSeconds, setSubOffsetSeconds] = useState<number>(0);
+  const [subFontSize, setSubFontSize] = useState<'normal' | 'large' | 'tv'>(defaultSubFontSize);
+  const [targetTranslateLang, setTargetTranslateLang] = useState<string>(defaultSubtitleLang);
+  const [isTranslatingSubs, setIsTranslatingSubs] = useState<boolean>(false);
+  const [subStatusMsg, setSubStatusMsg] = useState<string | null>(null);
+  const [subErrorMsg, setSubErrorMsg] = useState<string | null>(null);
+
+  const playerContainerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  // Live complete seasons & episodes guide for series (loads ALL ordered seasons from IMDb/Cinemeta)
+  const [liveSeasonsMap, setLiveSeasonsMap] = useState<
+    Record<number, EpisodeInfo[]> | undefined
+  >(item.seasons);
+  const [liveTotalSeasons, setLiveTotalSeasons] = useState<number>(item.totalSeasons || 1);
+
+  useEffect(() => {
+    setLiveSeasonsMap(item.seasons);
+    setLiveTotalSeasons(item.totalSeasons || 1);
+    if (item.type !== 'series') return;
+
+    let active = true;
+    fetch(`/api/imdb/meta/series/${item.imdbId}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!active || !data?.meta?.seasons) return;
+        const incoming = data.meta.seasons as Record<number, EpisodeInfo[]>;
+        const countEp = (s?: Record<number, EpisodeInfo[]>) =>
+          s
+            ? Object.values(s).reduce(
+                (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+                0
+              )
+            : 0;
+        if (countEp(incoming) >= countEp(item.seasons)) {
+          setLiveSeasonsMap(incoming);
+          setLiveTotalSeasons(
+            Object.keys(incoming).length || data.meta.totalSeasons || item.totalSeasons || 1
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [item.imdbId, item.type, item.seasons, item.totalSeasons]);
+
+  const rawSeasonKeys = liveSeasonsMap
+    ? Object.keys(liveSeasonsMap)
+        .map(Number)
+        .filter(n => Number.isFinite(n) && n > 0)
+    : [];
+  const maxSeasonNum =
+    rawSeasonKeys.length > 0
+      ? Math.max(liveTotalSeasons, ...rawSeasonKeys)
+      : Math.max(1, item.totalSeasons || customSeasonCount);
+  const availableSeasons: number[] = Array.from(
+    { length: Math.max(1, maxSeasonNum) },
+    (_, idx) => idx + 1
+  );
+
+  const currentSeasonEpisodes: EpisodeInfo[] =
+    liveSeasonsMap &&
+    Array.isArray(liveSeasonsMap[season]) &&
+    liveSeasonsMap[season].length > 0
+      ? [...liveSeasonsMap[season]].sort((a, b) => a.episode - b.episode)
+      : Array.from({ length: 10 }, (_, idx) => ({
+          episode: idx + 1,
+          title: `Episodio ${idx + 1}`,
+          duration: '52m'
+        }));
+
+  const currentEpisodeObj = currentSeasonEpisodes.find(ep => ep.episode === episode);
+
+  const embedUrl = buildVidSrcEmbedUrl({
+    domain: activeDomain,
+    imdbId: item.imdbId,
+    type: item.type,
+    season,
+    episode,
+    adShieldLevel,
+    dsLang: dsLangPriority,
+    startAtSeconds: resumeStartAt,
+    autoNext: true,
+    subUrl: nativeSubUrl,
+    subLabel: nativeSubLabel,
+    subLang: nativeSubLang
+  });
+
+  const progressPercent = Math.min(
+    100,
+    Math.max(1, Math.round((elapsedSeconds / Math.max(1, durationSeconds)) * 100))
+  );
+
+  // Send official postMessage Player Controls command into El Sitio's native iframe
+  const sendVidSrcCommand = (action: string, value?: number) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const payload: Record<string, unknown> = { player: true, action };
+    if (value !== undefined) {
+      payload.value = value;
+    }
+    win.postMessage(payload, '*');
+  };
+
+  // Persist watch progress automatically
+  const persistCurrentProgress = (
+    overrideElapsed?: number,
+    overrideSeason?: number,
+    overrideEpisode?: number,
+    overrideDuration?: number
+  ) => {
+    const targetElapsed = overrideElapsed ?? elapsedSeconds;
+    const targetSeason = overrideSeason ?? season;
+    const targetEpisode = overrideEpisode ?? episode;
+    const targetDuration = overrideDuration ?? durationSeconds;
+    const pct = Math.min(
+      100,
+      Math.max(2, Math.round((targetElapsed / Math.max(1, targetDuration)) * 100))
+    );
+
+    const epList =
+      liveSeasonsMap && liveSeasonsMap[targetSeason]
+        ? liveSeasonsMap[targetSeason]
+        : currentSeasonEpisodes;
+    const epObj = epList.find(e => e.episode === targetEpisode);
+
+    onSaveProgress({
+      imdbId: item.imdbId,
+      title: item.title,
+      type: item.type,
+      season: item.type === 'series' ? targetSeason : undefined,
+      episode: item.type === 'series' ? targetEpisode : undefined,
+      episodeTitle:
+        item.type === 'series' ? epObj?.title || `Episodio ${targetEpisode}` : undefined,
+      progressPercent: pct,
+      elapsedSeconds: targetElapsed,
+      durationSeconds: targetDuration,
+      updatedAt: new Date().toISOString(),
+      deviceLabel,
+      posterUrl: item.posterUrl,
+      year: item.year,
+      imdbRating: item.imdbRating
+    });
+
+    setSyncConfirmedToast(true);
+    setTimeout(() => setSyncConfirmedToast(false), 2200);
+  };
+
+  // Official vidsrc.sh postMessage PLAYER_EVENT listener
+  useEffect(() => {
+    const handleVidSrcMessage = (event: MessageEvent) => {
+      const payload = event.data;
+      if (!payload || typeof payload !== 'object' || payload.type !== 'PLAYER_EVENT') {
+        return;
+      }
+
+      const eventData = payload.data;
+      if (!eventData || typeof eventData !== 'object') return;
+
+      const status = eventData.player_status as
+        | 'playing'
+        | 'paused'
+        | 'completed'
+        | 'seeked'
+        | undefined;
+      const progressSec = Number(eventData.player_progress);
+      const totalDurSec = Number(eventData.player_duration);
+      const info = eventData.player_info as
+        | { imdb?: string; tmdb?: string; season?: string | number; episode?: string | number }
+        | undefined;
+
+      if (status) {
+        setLivePlayerStatus(status);
+        if (status === 'paused') {
+          setSubClockRunning(false);
+        } else if (status === 'playing') {
+          setSubClockRunning(true);
+        }
+      }
+
+      let nextDuration = durationSeconds;
+      if (!Number.isNaN(totalDurSec) && totalDurSec > 60) {
+        nextDuration = Math.floor(totalDurSec);
+        setDurationSeconds(nextDuration);
+      }
+
+      if (!Number.isNaN(progressSec) && progressSec >= 0) {
+        const cleanSec = Math.floor(progressSec);
+        setElapsedSeconds(cleanSec);
+        setSubClockSeconds(progressSec);
+        persistCurrentProgress(
+          cleanSec,
+          info?.season ? Number(info.season) : season,
+          info?.episode ? Number(info.episode) : episode,
+          nextDuration
+        );
+      }
+
+      if (status === 'completed' && item.type === 'series') {
+        const nextEp = (info?.episode ? Number(info.episode) : episode) + 1;
+        const maxEpInSeason = currentSeasonEpisodes.length || 10;
+        if (nextEp <= maxEpInSeason) {
+          setEpisode(nextEp);
+          setElapsedSeconds(0);
+          setResumeStartAt(0);
+          setIframeKey(prev => prev + 1);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleVidSrcMessage);
+    return () => window.removeEventListener('message', handleVidSrcMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [season, episode, durationSeconds, item.type]);
+
+  // Pre-fetch available subtitles in the background (without putting anything over the video unless user requests it!)
+  const fetchSubtitlesForMedia = async () => {
+    setIsSearchingSubs(true);
+    setSubErrorMsg(null);
+    try {
+      const params = new URLSearchParams({
+        imdbId: item.imdbId,
+        title: item.title
+      });
+      if (item.type === 'series') {
+        params.set('season', String(season));
+        params.set('episode', String(episode));
+      }
+      const res = await fetch(`/api/subtitles/search?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.subtitles)) {
+          setAvailableSubtitles(data.subtitles);
+        }
+      }
+    } catch {
+      // Ignore network error
+    } finally {
+      setIsSearchingSubs(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchSubtitlesForMedia();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.imdbId, season, episode]);
+
+  // Fallback progress timer when iframe doesn't emit PLAYER_EVENT
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (livePlayerStatus === 'paused') return;
+      setElapsedSeconds(prev => Math.min(durationSeconds, prev + 10));
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [durationSeconds, livePlayerStatus]);
+
+  // High-precision subtitle clock only when optional floating overlay is explicitly enabled
+  useEffect(() => {
+    if (!showFloatingSubOverlay || !activeSubTrack || !subClockRunning) return;
+    const timer = setInterval(() => {
+      setSubClockSeconds(prev => prev + 0.25);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [showFloatingSubOverlay, activeSubTrack, subClockRunning]);
+
+  useEffect(() => {
+    const initialElapsed = elapsedSeconds > 60 ? elapsedSeconds : 180;
+    if (elapsedSeconds === 0) {
+      setElapsedSeconds(initialElapsed);
+    }
+    persistCurrentProgress(initialElapsed, season, episode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.imdbId, season, episode]);
+
+  // Host translated/external subtitle on CORS-enabled backend and inject directly into El Sitio's native player via ?sub_url=
+  const hostTrackForNativeVidSrcPlayer = async (
+    track: SubtitleTrack,
+    autoInjectIntoIframe = true
+  ) => {
+    try {
+      const srtText = serializeCuesToSrt(track.cues);
+      const res = await fetch('/api/subtitles/host', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          trackId: `${item.imdbId}-${track.id}`,
+          srtOrVttContent: srtText
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.relativePath && typeof window !== 'undefined') {
+          const fullCorsUrl = `${window.location.origin}${data.relativePath}`;
+          if (autoInjectIntoIframe) {
+            setNativeSubUrl(fullCorsUrl);
+            setNativeSubLabel(track.language || 'Español');
+            setNativeSubLang(track.langCode || 'es');
+            setResumeStartAt(elapsedSeconds);
+            setIframeKey(prev => prev + 1);
+            setSubStatusMsg(
+              `Subtítulo «${track.language}» inyectado directamente en el reproductor nativo de El Sitio (botón CC del reproductor).`
+            );
+          }
+          return fullCorsUrl;
+        }
+      }
+    } catch {
+      // Ignore host error
+    }
+    return undefined;
+  };
+
+  const handleLoadRemoteSubtitle = async (sub: RemoteSubtitleResult) => {
+    setSubErrorMsg(null);
+    setSubStatusMsg(null);
+    setIsLoadingSubTrack(true);
+    try {
+      let rawText = sub.srtContent || '';
+      if (!rawText && sub.downloadUrl) {
+        const res = await fetch(
+          `/api/subtitles/fetch?url=${encodeURIComponent(sub.downloadUrl)}`
+        );
+        const data = await res.json();
+        if (!res.ok || !data.srtContent) {
+          throw new Error(data.error || 'No se pudo descargar el subtítulo');
+        }
+        rawText = data.srtContent;
+      }
+
+      const cues = parseSrtOrVtt(rawText);
+      if (cues.length === 0) {
+        setSubErrorMsg('El archivo de subtítulos no contiene líneas válidas.');
+        return;
+      }
+
+      const newTrack: SubtitleTrack = {
+        id: sub.id,
+        label: sub.label,
+        language: sub.language,
+        langCode: sub.langCode,
+        source: sub.source,
+        cues
+      };
+      setActiveSubTrack(newTrack);
+      setSubClockSeconds(elapsedSeconds > 0 ? elapsedSeconds : cues[0]?.startSeconds || 0);
+      setSubStatusMsg(
+        `Pista «${sub.label}» lista (${cues.length} líneas). Pulsa «Traducir e Inyectar en Reproductor» si está en inglés, o «Inyectar en El Sitio» para usarla directo en el reproductor nativo.`
+      );
+    } catch (err: unknown) {
+      setSubErrorMsg(
+        err instanceof Error ? err.message : 'Error al cargar el subtítulo seleccionado.'
+      );
+    } finally {
+      setIsLoadingSubTrack(false);
+    }
+  };
+
+  const handleUploadSubtitleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSubErrorMsg(null);
+    setSubStatusMsg(null);
+
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const content = String(ev.target?.result || '');
+      const cues = parseSrtOrVtt(content);
+      if (cues.length === 0) {
+        setSubErrorMsg(
+          'No se detectaron tiempos válidos en el archivo. Usa un archivo .srt o .vtt.'
+        );
+        return;
+      }
+      setActiveSubTrack({
+        id: `local-${Date.now()}`,
+        label: file.name,
+        language: 'Archivo Local',
+        langCode: 'es',
+        source: 'Dispositivo Local',
+        cues
+      });
+      setSubClockSeconds(elapsedSeconds > 0 ? elapsedSeconds : cues[0]?.startSeconds || 0);
+      setSubStatusMsg(`Archivo «${file.name}» cargado (${cues.length} líneas).`);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleTranslateActiveSubtitle = async (injectIntoNative = true) => {
+    if (!activeSubTrack || activeSubTrack.cues.length === 0) return;
+    setIsTranslatingSubs(true);
+    setSubErrorMsg(null);
+    setSubStatusMsg(null);
+
+    try {
+      const res = await fetch('/api/subtitles/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cues: activeSubTrack.cues,
+          targetLanguage: targetTranslateLang,
+          mediaTitle: item.title
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Error al traducir los subtítulos');
+      }
+
+      if (Array.isArray(data.translatedCues)) {
+        const translatedTrack: SubtitleTrack = {
+          ...activeSubTrack,
+          id: `${activeSubTrack.id}-es`,
+          label: `${activeSubTrack.label} [${targetTranslateLang}]`,
+          language: targetTranslateLang,
+          langCode: 'es',
+          cues: data.translatedCues,
+          isTranslated: true
+        };
+        setActiveSubTrack(translatedTrack);
+
+        if (injectIntoNative) {
+          await hostTrackForNativeVidSrcPlayer(translatedTrack, true);
+        } else {
+          setShowFloatingSubOverlay(true);
+          setSubClockRunning(true);
+          setSubStatusMsg(`Subtítulos traducidos a ${targetTranslateLang}.`);
+        }
+      }
+    } catch (err: unknown) {
+      setSubErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo completar la traducción automática.'
+      );
+    } finally {
+      setIsTranslatingSubs(false);
+    }
+  };
+
+  const handleDownloadActiveSrt = () => {
+    if (!activeSubTrack) return;
+    const srtText = serializeCuesToSrt(activeSubTrack.cues);
+    const blob = new Blob([srtText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${item.imdbId}-${activeSubTrack.language}.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const effectiveSubTime = Math.max(0, subClockSeconds + subOffsetSeconds);
+  const currentActiveCue: SubtitleCue | undefined =
+    showFloatingSubOverlay && activeSubTrack
+      ? activeSubTrack.cues.find(
+          c => effectiveSubTime >= c.startSeconds && effectiveSubTime <= c.endSeconds
+        )
+      : undefined;
+
+  const handleToggleFullscreen = () => {
+    if (!playerContainerRef.current) return;
+    if (!document.fullscreenElement) {
+      playerContainerRef.current.requestFullscreen().catch(() => {
+        setIsTheaterFullscreen(prev => !prev);
+      });
+      setIsTheaterFullscreen(true);
+    } else {
+      document.exitFullscreen().catch(() => {});
+      setIsTheaterFullscreen(false);
+    }
+  };
+
+  const handleNextEpisode = () => {
+    if (onToggleEpisodeWatched) {
+      onToggleEpisodeWatched(item.imdbId, season, episode, true);
+    }
+    const nextEp = episode + 1;
+    const maxEpInSeason = currentSeasonEpisodes.length || 10;
+    if (nextEp <= maxEpInSeason) {
+      setEpisode(nextEp);
+      setElapsedSeconds(0);
+      setResumeStartAt(0);
+      setIframeKey(prev => prev + 1);
+    } else {
+      const currentSeasonIdx = availableSeasons.indexOf(season);
+      if (currentSeasonIdx >= 0 && currentSeasonIdx + 1 < availableSeasons.length) {
+        const nextSeason = availableSeasons[currentSeasonIdx + 1];
+        setSeason(nextSeason);
+        setEpisode(1);
+        setElapsedSeconds(0);
+        setResumeStartAt(0);
+        setIframeKey(prev => prev + 1);
+      }
+    }
+  };
+
+  const handleTriggerAutoRotate = async () => {
+    setIsRotatingMirror(true);
+    await onAutoRotateDomain();
+    setIframeKey(prev => prev + 1);
+    setIsRotatingMirror(false);
+  };
+
+  const handleRemoteSeekDelta = (deltaSeconds: number) => {
+    sendVidSrcCommand(deltaSeconds < 0 ? 'seek-10' : 'seek+10');
+    const nextSec = Math.max(0, Math.min(durationSeconds, elapsedSeconds + deltaSeconds));
+    setElapsedSeconds(nextSec);
+    setSubClockSeconds(nextSec);
+  };
+
+  const currentAppUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const firefoxAndroidIntentUrl = currentAppUrl.startsWith('https://')
+    ? `intent://${currentAppUrl.replace(/^https:\/\//, '')}#Intent;scheme=https;package=org.mozilla.firefox;end`
+    : currentAppUrl;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Reproductor de ${item.title}`}
+      className="fixed inset-0 z-50 bg-[#090A0F]/98 backdrop-blur-md overflow-y-auto flex flex-col"
+    >
+      {/* Clean Compact Top Navigation Bar */}
+      <div className="sticky top-0 z-30 flex items-center justify-between gap-2.5 px-3 sm:px-6 py-2.5 bg-[#090A0F]/95 border-b border-slate-800/80">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => {
+              persistCurrentProgress();
+              onClose();
+            }}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 flex items-center gap-1.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-amber-400" />
+            <span>Volver Atrás</span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-sm sm:text-lg font-bold text-slate-100 truncate">
+                {item.title}
+              </h2>
+              {item.type === 'series' && (
+                <span className="text-xs font-mono tabular-nums text-amber-400 whitespace-nowrap shrink-0">
+                  T{season}:E{episode}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono tabular-nums truncate">
+              <span>{activeDomain}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatSecondsToTimestamp(elapsedSeconds)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleTriggerAutoRotate}
+            disabled={isRotatingMirror}
+            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="Cambiar espejo de El Sitio"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-amber-400 ${isRotatingMirror ? 'animate-spin' : ''}`}
+            />
+            <span className="hidden sm:inline">Cambiar Espejo</span>
+          </button>
+
+          {favoriteListId && (
+            <button
+              type="button"
+              onClick={() => onToggleListMembership(favoriteListId, item.imdbId)}
+              className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                isFavorite
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title={isFavorite ? 'En Favoritos' : 'Añadir a Favoritos'}
+            >
+              <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current text-amber-400' : ''}`} />
+              <span className="hidden sm:inline">{isFavorite ? 'En Favoritos' : 'Favorito'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Cinema Player Area */}
+      <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 flex flex-col gap-4">
+        {/* 100% CLEAN, UNOBSTRUCTED NATIVE PLAYER OF EL SITIO (ZERO OVERLAYS BLOCKING TOUCHES!) */}
+        <div
+          ref={playerContainerRef}
+          className={`relative w-full bg-black rounded-xl overflow-hidden border border-slate-800 shadow-2xl ${
+            isTheaterFullscreen ? 'h-[85vh]' : 'aspect-video max-h-[75vh]'
+          }`}
+        >
+          {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
+            <iframe
+              ref={iframeRef}
+              key={`${embedUrl}-${adShieldLevel}-${iframeKey}`}
+              src={embedUrl}
+              title={`Reproductor ${item.title}`}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+              referrerPolicy="no-referrer"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key={`${embedUrl}-native-${iframeKey}`}
+              src={embedUrl}
+              title={`Reproductor ${item.title}`}
+              referrerPolicy="no-referrer"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          )}
+
+          {/* Optional Click-Through Floating Subtitle Line (ONLY shown when user explicitly turns it on AND a cue is active) */}
+          {showFloatingSubOverlay && currentActiveCue && (
+            <div className="absolute bottom-14 left-4 right-4 z-10 flex justify-center pointer-events-none">
+              <div
+                className={`max-w-3xl px-4 py-2 rounded-lg bg-black/80 text-center text-amber-50 font-sans font-semibold shadow-2xl whitespace-pre-line ${
+                  subFontSize === 'tv'
+                    ? 'text-xl sm:text-3xl leading-snug'
+                    : subFontSize === 'large'
+                    ? 'text-base sm:text-xl leading-snug'
+                    : 'text-sm sm:text-base leading-normal'
+                }`}
+              >
+                {currentActiveCue.text}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* EXTERNAL REMOTE CONTROL BAR ("Mando Directo") — Clean, outside the video frame */}
+        <div className="bg-[#11141E] border border-slate-800/90 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-amber-400 uppercase tracking-wider px-1">
+              Mando Directo:
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                sendVidSrcCommand('play');
+                setLivePlayerStatus('playing');
+                setSubClockRunning(true);
+              }}
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sendVidSrcCommand('pause');
+                setLivePlayerStatus('paused');
+                setSubClockRunning(false);
+              }}
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 font-medium text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Pause className="w-3.5 h-3.5 text-amber-400" />
+              <span>Pausa</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRemoteSeekDelta(-10)}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 font-mono text-xs flex items-center gap-1 transition-colors whitespace-nowrap"
+            >
+              <Rewind className="w-3.5 h-3.5 text-amber-400" />
+              <span>-10s</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRemoteSeekDelta(10)}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 font-mono text-xs flex items-center gap-1 transition-colors whitespace-nowrap"
+            >
+              <FastForward className="w-3.5 h-3.5 text-amber-400" />
+              <span>+10s</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextMute = !isMuted;
+                setIsMuted(nextMute);
+                sendVidSrcCommand(nextMute ? 'mute' : 'unmute');
+              }}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              {isMuted ? (
+                <>
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Activar Audio</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Silenciar</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setResumeStartAt(elapsedSeconds);
+                setIframeKey(prev => prev + 1);
+              }}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+              <span>Recargar</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              {isTheaterFullscreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Salir</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Pantalla Completa</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Right side: Speed, Native Subtitle Language (ds_lang) & Open in Firefox */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
+              {[1, 1.25, 1.5, 2].map(rate => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => {
+                    setPlaybackRate(rate);
+                    sendVidSrcCommand('rate', rate);
+                  }}
+                  className={`min-h-[32px] px-2 py-0.5 rounded text-xs font-mono transition-colors ${
+                    playbackRate === rate
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={dsLangPriority}
+              onChange={e => {
+                setDsLangPriority(e.target.value);
+                setResumeStartAt(elapsedSeconds);
+                setIframeKey(prev => prev + 1);
+              }}
+              aria-label="Idioma de subtítulos nativos de El Sitio"
+              className="min-h-[40px] px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+            >
+              <option value="es,en">Subtítulos de El Sitio: Español / Inglés</option>
+              <option value="es">Subtítulos de El Sitio: Solo Español</option>
+              <option value="en,es">Subtítulos de El Sitio: Inglés / Español</option>
+              <option value="pt,es">Subtítulos de El Sitio: Portugués / Español</option>
+            </select>
+
+            <a
+              href={firefoxAndroidIntentUrl}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Abre La App directamente en tu Firefox con Anti-Ad"
+            >
+              <span>Abrir en Firefox Anti-Ad</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+
+        {/* Series Season & Episode Selector Grid — Right below Mando Directo */}
+        {item.type === 'series' &&
+          (() => {
+            const watchedSet = new Set(watchedEpisodeKeys);
+            const isCurrentWatched = watchedSet.has(`S${season}E${episode}`);
+
+            return (
+              <div className="bg-[#11141E] border border-slate-800/90 rounded-xl p-4 sm:p-5 flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Tv className="w-4 h-4 text-amber-400 shrink-0" />
+                    <h3 className="font-display text-sm sm:text-base font-semibold text-slate-100 truncate">
+                      Temporadas y Episodios · {item.title}
+                    </h3>
+                    {currentEpisodeObj && (
+                      <span className="text-xs text-slate-400 hidden sm:inline truncate">
+                        · T{season}:E{episode} {currentEpisodeObj.title}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {onToggleEpisodeWatched && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleEpisodeWatched(item.imdbId, season, episode)}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                          isCurrentWatched
+                            ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>
+                          {isCurrentWatched
+                            ? `T${season}:E${episode} Visto`
+                            : `Marcar T${season}:E${episode} visto`}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleNextEpisode}
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                      <span>Siguiente Episodio</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {availableSeasons.map(sNum => {
+                    const epCount = liveSeasonsMap?.[sNum]?.length;
+                    return (
+                      <button
+                        key={sNum}
+                        type="button"
+                        onClick={() => {
+                          setSeason(sNum);
+                          setEpisode(1);
+                          setElapsedSeconds(0);
+                          setResumeStartAt(0);
+                          setIframeKey(prev => prev + 1);
+                        }}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                          season === sNum
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                        }`}
+                      >
+                        <span>Temporada {sNum}</span>
+                        {epCount ? (
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
+                              season === sNum
+                                ? 'bg-slate-950/20 text-slate-950'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {epCount}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                  {currentSeasonEpisodes.map(ep => {
+                    const isActiveEp = ep.episode === episode;
+                    const isWatched = watchedSet.has(`S${season}E${ep.episode}`);
+                    return (
+                      <div
+                        key={ep.episode}
+                        className={`min-h-[60px] p-3 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
+                          isActiveEp
+                            ? 'bg-amber-500/15 border-amber-500 text-slate-100'
+                            : isWatched
+                            ? 'bg-emerald-950/25 hover:bg-emerald-950/40 border-emerald-800/60 text-slate-200'
+                            : 'bg-slate-900/70 hover:bg-slate-900 border-slate-800/90 text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEpisode(ep.episode);
+                            setElapsedSeconds(0);
+                            setResumeStartAt(0);
+                            setIframeKey(prev => prev + 1);
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-amber-400">
+                            <span>Ep. {ep.episode}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-400">{ep.duration || '50m'}</span>
+                            {isWatched && (
+                              <span className="text-emerald-400 font-semibold">· Visto</span>
+                            )}
+                          </div>
+                          <p className="text-sm font-medium text-slate-100 truncate mt-0.5">
+                            {ep.title}
+                          </p>
+                        </button>
+
+                        {onToggleEpisodeWatched ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleEpisodeWatched(item.imdbId, season, ep.episode)}
+                            aria-label={
+                              isWatched
+                                ? `Desmarcar episodio ${ep.episode}`
+                                : `Marcar episodio ${ep.episode} visto`
+                            }
+                            className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                              isWatched
+                                ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                                : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-400 hover:text-emerald-300'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <ChevronRight
+                            className={`w-4 h-4 shrink-0 ${
+                              isActiveEp ? 'text-amber-400' : 'text-slate-500'
+                            }`}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* ON-DEMAND SUBTITLE TRANSLATOR (Use El Sitio's native CC first; use this whenever you need to translate English -> Spanish) */}
+        <div className="bg-[#11141E] border border-slate-800/90 rounded-xl p-4 sm:p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3.5">
+            <div className="flex items-center gap-2.5">
+              <Captions className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-semibold text-slate-100">
+                  Traductor de Subtítulos IA (Respaldo si El Sitio no tiene Español)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Usa primero el botón <strong>CC</strong> nativo del reproductor. Si solo hay subtítulos en inglés, elige una pista aquí, tradúcela al español y pulsa <strong>Inyectar en El Sitio</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={fetchSubtitlesForMedia}
+                disabled={isSearchingSubs}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-amber-400 ${isSearchingSubs ? 'animate-spin' : ''}`}
+                />
+                <span>Buscar Subtítulos</span>
+              </button>
+
+              <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0">
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <span>Subir .SRT / .VTT</span>
+                <input
+                  type="file"
+                  accept=".srt,.vtt,text/plain"
+                  onChange={handleUploadSubtitleFile}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          {subStatusMsg && (
+            <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-800/60 text-xs text-emerald-200 flex items-center justify-between gap-2">
+              <span>{subStatusMsg}</span>
+              <button
+                type="button"
+                onClick={() => setSubStatusMsg(null)}
+                className="text-emerald-400 hover:underline whitespace-nowrap"
+              >
+                Ocultar
+              </button>
+            </div>
+          )}
+
+          {subErrorMsg && (
+            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800/60 text-xs text-rose-200">
+              {subErrorMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left 6 Cols: Found OpenSubtitles Tracks */}
+            <div className="lg:col-span-6 flex flex-col gap-2">
+              <span className="text-xs font-semibold text-slate-300">
+                Pistas en OpenSubtitles ({availableSubtitles.length}):
+              </span>
+              <div className="flex flex-col gap-2 max-h-52 overflow-y-auto pr-1">
+                {availableSubtitles.map(sub => {
+                  const isLoaded = activeSubTrack?.id === sub.id;
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                        isLoaded
+                          ? 'bg-amber-500/15 border-amber-500 text-slate-100'
+                          : 'bg-slate-950/80 border-slate-800/90 text-slate-300'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-100 truncate">
+                          {sub.label}
+                        </p>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                          <span>{sub.language}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{sub.source}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadRemoteSubtitle(sub)}
+                        disabled={isLoadingSubTrack}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          isLoaded
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800'
+                        }`}
+                      >
+                        {isLoaded ? 'Seleccionada' : 'Seleccionar'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Right 6 Cols: Translate & Inject into Native Player */}
+            <div className="lg:col-span-6 bg-slate-950/80 border border-slate-800/90 rounded-xl p-4 flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Languages className="w-4 h-4 text-amber-400" />
+                  <h4 className="font-display text-sm font-semibold text-slate-100">
+                    Traducir e Inyectar en el Reproductor Nativo
+                  </h4>
+                </div>
+                {nativeSubUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNativeSubUrl(undefined);
+                      setNativeSubLabel(undefined);
+                      setNativeSubLang(undefined);
+                      setIframeKey(prev => prev + 1);
+                    }}
+                    className="text-xs text-rose-300 hover:underline"
+                  >
+                    Quitar pista inyectada
+                  </button>
+                )}
+              </div>
+
+              {activeSubTrack ? (
+                <>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <select
+                      value={targetTranslateLang}
+                      onChange={e => setTargetTranslateLang(e.target.value)}
+                      aria-label="Idioma de destino"
+                      className="min-h-[40px] px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-100"
+                    >
+                      {TARGET_LANGUAGES.map(lang => (
+                        <option key={lang} value={lang}>
+                          Traducir a: {lang}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => handleTranslateActiveSubtitle(true)}
+                      disabled={isTranslatingSubs}
+                      className="flex-1 min-h-[40px] px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      {isTranslatingSubs ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Traduciendo...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Languages className="w-4 h-4" />
+                          <span>Traducir e Inyectar en El Sitio</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => hostTrackForNativeVidSrcPlayer(activeSubTrack, true)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition-colors"
+                    >
+                      Inyectar directo en El Sitio (sub_url)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadActiveSrt}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Descargar .SRT</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFloatingSubOverlay(prev => !prev);
+                        setSubClockRunning(true);
+                      }}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                        showFloatingSubOverlay
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {showFloatingSubOverlay ? 'Ocultar Flotante' : 'Mostrar Flotante'}
+                    </button>
+                  </div>
+
+                  {showFloatingSubOverlay && (
+                    <div className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1 font-mono tabular-nums">
+                        <span className="text-slate-400 mr-1">Sincro:</span>
+                        <button
+                          type="button"
+                          onClick={() => setSubOffsetSeconds(prev => prev - 0.5)}
+                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300"
+                        >
+                          -0.5s
+                        </button>
+                        <span className="px-1.5 text-amber-400">
+                          {subOffsetSeconds >= 0 ? `+${subOffsetSeconds}s` : `${subOffsetSeconds}s`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSubOffsetSeconds(prev => prev + 0.5)}
+                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: 'normal', label: 'A' },
+                            { id: 'large', label: 'A+' },
+                            { id: 'tv', label: 'TV' }
+                          ] as const
+                        ).map(sz => (
+                          <button
+                            key={sz.id}
+                            type="button"
+                            onClick={() => setSubFontSize(sz.id)}
+                            className={`px-2 py-1 rounded text-xs font-semibold ${
+                              subFontSize === sz.id
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-900 text-slate-400 border border-slate-800'
+                            }`}
+                          >
+                            {sz.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  El reproductor nativo de <strong>El Sitio</strong> ya incluye su propio menú de subtítulos <strong>CC</strong> en español. Solo selecciona una pista aquí si necesitas traducir un subtítulo del inglés a tu idioma.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Fast Mirror Switcher Strip & Progress Synchronization Bar */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Left 7 Cols: Instant Domain Mirror Selector + Mode */}
+          <div className="lg:col-span-7 bg-[#11141E] border border-slate-800/90 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                <h3 className="font-display text-sm font-semibold text-slate-100">
+                  Espejos de El Sitio y Modo de Conexión
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeAdShield('strict');
+                    setIframeKey(prev => prev + 1);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    adShieldLevel === 'strict'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Anti-Popups (Chrome)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeAdShield('proxy');
+                    setIframeKey(prev => prev + 1);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    adShieldLevel === 'proxy'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Proxy Anti-Ad
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeAdShield('firefox_native');
+                    setIframeKey(prev => prev + 1);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    adShieldLevel === 'firefox_native'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Nativo Firefox / APK
+                </button>
+              </div>
+            </div>
+
+            {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
+              <p className="text-[11px] text-emerald-300/90 leading-relaxed">
+                Bloqueo físico de ventanas emergentes activo para Chrome/Móvil. Si un espejo pide
+                desactivar sandbox, cambia de espejo abajo (ej. vidsrc.cc o vidsrc.icu) o usa
+                Firefox / la APK.
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Sin sandbox: recomendado solo para Firefox con bloqueador de anuncios o la APK
+                nativa. En Chrome, activa «Anti-Popups (Chrome)» para evitar pestañas de anuncios.
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {mirrors.map(m => {
+                const isSelected = m.domain === activeDomain;
+                return (
+                  <button
+                    key={m.domain}
+                    type="button"
+                    onClick={() => {
+                      setResumeStartAt(elapsedSeconds);
+                      onChangeDomain(m.domain);
+                      setIframeKey(prev => prev + 1);
+                    }}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                        : 'bg-slate-900/90 hover:bg-slate-800 text-slate-200 border-slate-800'
+                    }`}
+                  >
+                    <span>{m.domain}</span>
+                    {m.latencyMs !== null && (
+                      <span className={isSelected ? 'text-slate-900' : 'text-slate-400'}>
+                        · {m.latencyMs}ms
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right 5 Cols: Multi-Device Progress Sync Controller */}
+          <div className="lg:col-span-5 bg-[#11141E] border border-slate-800/90 rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-amber-400 shrink-0" />
+                <h3 className="font-display text-sm font-semibold text-slate-100">
+                  Progreso Sincronizado Multi-Dispositivo
+                </h3>
+              </div>
+              {syncConfirmedToast && (
+                <span className="text-xs text-emerald-400 flex items-center gap-1 font-medium">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Guardado</span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-300 font-mono tabular-nums">
+              <span>{formatSecondsToTimestamp(elapsedSeconds)}</span>
+              <span>{progressPercent}% visto</span>
+            </div>
+
+            <input
+              type="range"
+              min={0}
+              max={durationSeconds}
+              step={30}
+              value={elapsedSeconds}
+              onChange={e => {
+                const v = Number(e.target.value);
+                setElapsedSeconds(v);
+                setSubClockSeconds(v);
+              }}
+              onMouseUp={() => {
+                persistCurrentProgress();
+                sendVidSrcCommand(`seek${Math.floor(elapsedSeconds)}`);
+              }}
+              onTouchEnd={() => {
+                persistCurrentProgress();
+                sendVidSrcCommand(`seek${Math.floor(elapsedSeconds)}`);
+              }}
+              aria-label="Ajustar minuto de reproducción"
+              className="w-full accent-amber-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = Math.min(durationSeconds, elapsedSeconds + 900);
+                  setElapsedSeconds(next);
+                  setSubClockSeconds(next);
+                  persistCurrentProgress(next);
+                  sendVidSrcCommand(`seek${Math.floor(next)}`);
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 transition-colors"
+              >
+                +15 min
+              </button>
+              <button
+                type="button"
+                onClick={() => persistCurrentProgress()}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors ml-auto"
+              >
+                Guardar Progreso
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Paginated Similar & Recommended Titles right inside the Player */}
+        {onSelectSimilarMedia && (
+          <SimilarTitlesSection
+            item={item}
+            catalog={catalog}
+            sagas={sagas}
+            variant="player"
+            onSelectMedia={nextItem => {
+              persistCurrentProgress();
+              onSelectSimilarMedia(nextItem);
+            }}
+            onPlayMedia={
+              onPlaySimilarMedia
+                ? nextItem => {
+                    persistCurrentProgress();
+                    onPlaySimilarMedia(nextItem);
+                  }
+                : undefined
+            }
+            onOpenQuickActions={onOpenQuickActions}
+            onRegisterCatalogItems={onRegisterCatalogItems}
+          />
+        )}
+      </div>
+    </div>
+  );
+};

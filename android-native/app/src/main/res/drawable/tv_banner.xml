@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Obsidian Cinema Background -->
+    <path
+        android:fillColor="#090A0F"
+        android:pathData="M0,0h320v180h-320z" />
+
+    <!-- Subtle Ambient Gold Border Frame -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F59E0B"
+        android:strokeAlpha="0.35"
+        android:strokeWidth="2"
+        android:pathData="M14,14 L306,14 L306,166 L14,166 Z" />
+
+    <!-- Central Golden Emblem Badge -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M132,52 L188,52 Q196,52 196,60 L196,104 Q196,112 188,112 L132,112 Q124,112 124,104 L124,60 Q124,52 132,52 Z" />
+
+    <!-- Play Triangle Inside Emblem -->
+    <path
+        android:fillColor="#090A0F"
+        android:pathData="M152,66 L176,82 L152,98 Z" />
+
+    <!-- Minimal Accent Bar Below -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M108,132 L212,132 Q215,132 215,135 Q215,138 212,138 L108,138 Q105,138 105,135 Q105,132 108,132 Z" />
+</vector>

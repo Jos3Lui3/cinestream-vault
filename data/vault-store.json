@@ -1,0 +1,251 @@
+{
+  "mirrors": [
+    {
+      "domain": "vidsrc.sh",
+      "urlTemplateMovie": "https://vidsrc.sh/embed/movie/{imdbId}",
+      "urlTemplateSeries": "https://vidsrc.sh/embed/tv/{imdbId}/{season}/{episode}",
+      "status": "online",
+      "latencyMs": 150,
+      "lastCheckedAt": "2026-11-30T04:49:06.729Z",
+      "isPrimary": true,
+      "notes": "Dominio principal solicitado (www.vidsrc.sh)"
+    },
+    {
+      "domain": "vidsrc.icu",
+      "urlTemplateMovie": "https://vidsrc.icu/embed/movie/{imdbId}",
+      "urlTemplateSeries": "https://vidsrc.icu/embed/tv/{imdbId}/{season}/{episode}",
+      "status": "degraded",
+      "latencyMs": null,
+      "lastCheckedAt": "2026-11-30T04:49:06.598Z",
+      "isPrimary": false,
+      "notes": "Espejo secundario de alta disponibilidad"
+    },
+    {
+      "domain": "vidsrc.cc",
+      "urlTemplateMovie": "https://vidsrc.cc/v2/embed/movie/{imdbId}",
+      "urlTemplateSeries": "https://vidsrc.cc/v2/embed/tv/{imdbId}/{season}/{episode}",
+      "status": "online",
+      "latencyMs": 94,
+      "lastCheckedAt": "2026-11-30T04:49:06.677Z",
+      "isPrimary": false,
+      "notes": "Motor v2 multi-servidor con subtítulos integrados"
+    },
+    {
+      "domain": "vidsrc.xyz",
+      "urlTemplateMovie": "https://vidsrc.xyz/embed/movie?imdb={imdbId}",
+      "urlTemplateSeries": "https://vidsrc.xyz/embed/tv?imdb={imdbId}&season={season}&episode={episode}",
+      "status": "degraded",
+      "latencyMs": null,
+      "lastCheckedAt": "2026-11-30T04:49:06.611Z",
+      "isPrimary": false,
+      "notes": "Espejo clásico compatible con parámetros IMDb directos"
+    },
+    {
+      "domain": "vidsrc.me",
+      "urlTemplateMovie": "https://vidsrc.me/embed/movie?imdb={imdbId}",
+      "urlTemplateSeries": "https://vidsrc.me/embed/tv?imdb={imdbId}&season={season}&episode={episode}",
+      "status": "online",
+      "latencyMs": 239,
+      "lastCheckedAt": "2026-11-30T04:49:06.826Z",
+      "isPrimary": false,
+      "notes": "Respaldo internacional automático"
+    },
+    {
+      "domain": "vidsrc.to",
+      "urlTemplateMovie": "https://vidsrc.to/embed/movie/{imdbId}",
+      "urlTemplateSeries": "https://vidsrc.to/embed/tv/{imdbId}/{season}/{episode}",
+      "status": "online",
+      "latencyMs": 340,
+      "lastCheckedAt": "2026-11-30T04:49:06.928Z",
+      "isPrimary": false,
+      "notes": "Respaldo alternativo HD"
+    }
+  ],
+  "activeDomain": "vidsrc.sh",
+  "autoUpdateEnabled": true,
+  "lastGlobalProbeAt": "2026-11-30T04:49:06.928Z",
+  "accounts": {
+    "personal-cinema": {
+      "accountKey": "personal-cinema",
+      "displayName": "Mi Cine Personal",
+      "pinCode": "1234",
+      "pairingCode": "749204",
+      "activeDomain": "vidsrc.sh",
+      "autoSwitchDomain": true,
+      "adShieldLevel": "firefox_native",
+      "watchProgress": {
+        "tt15239678": {
+          "imdbId": "tt15239678",
+          "title": "Dune: Parte Dos",
+          "type": "movie",
+          "progressPercent": 2,
+          "elapsedSeconds": 5,
+          "durationSeconds": 9947,
+          "updatedAt": "2026-11-30T04:49:54.021Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "https://m.media-amazon.com/images/M/MV5BNTc0YmQxMjEtODI5MC00NjFiLTlkMWUtOGQ5NjFmYWUyZGJhXkEyXkFqcGc@._V1_UX600_.jpg",
+          "year": "2024",
+          "imdbRating": "8.5"
+        },
+        "tt11198330": {
+          "imdbId": "tt11198330",
+          "title": "House of the Dragon",
+          "type": "series",
+          "season": 3,
+          "episode": 8,
+          "episodeTitle": "The Treasons at Tumbleton",
+          "progressPercent": 84,
+          "elapsedSeconds": 3032,
+          "durationSeconds": 3600,
+          "updatedAt": "2026-11-30T04:43:16.220Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "https://m.media-amazon.com/images/M/MV5BOWU2ZDA0M2EtNWEyYy00MWUwLWI4NjAtYzkxMDFjYzZkNGFiXkEyXkFqcGc@._V1_UX600_.jpg",
+          "year": "2022–",
+          "imdbRating": "8.2"
+        },
+        "tt1856101": {
+          "imdbId": "tt1856101",
+          "title": "Blade Runner 2049",
+          "type": "movie",
+          "progressPercent": 38,
+          "elapsedSeconds": 3757,
+          "durationSeconds": 9808,
+          "updatedAt": "2026-11-30T04:10:11.314Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "/src/assets/images/poster_cyber_noir_thriller_1796006968901.jpg",
+          "year": "2017",
+          "imdbRating": "8.0"
+        },
+        "tt0468569": {
+          "imdbId": "tt0468569",
+          "title": "El Caballero Oscuro",
+          "type": "movie",
+          "progressPercent": 89,
+          "elapsedSeconds": 8040,
+          "durationSeconds": 9000,
+          "updatedAt": "2026-11-30T03:52:08.708Z",
+          "deviceLabel": "Dispositivo Android Personal",
+          "year": "2008",
+          "imdbRating": "9.0"
+        },
+        "tt0903747": {
+          "imdbId": "tt0903747",
+          "title": "Breaking Bad",
+          "type": "series",
+          "season": 1,
+          "episode": 1,
+          "episodeTitle": "Piloto",
+          "progressPercent": 5,
+          "elapsedSeconds": 180,
+          "durationSeconds": 3480,
+          "updatedAt": "2026-11-30T04:09:07.868Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "https://images.metahub.space/poster/medium/tt0903747/img",
+          "year": "2008–2013",
+          "imdbRating": "9.5"
+        },
+        "tt2788316": {
+          "imdbId": "tt2788316",
+          "title": "Shōgun",
+          "type": "series",
+          "season": 1,
+          "episode": 1,
+          "episodeTitle": "Anjin",
+          "progressPercent": 5,
+          "elapsedSeconds": 180,
+          "durationSeconds": 3480,
+          "updatedAt": "2026-11-30T04:48:41.726Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "https://m.media-amazon.com/images/M/MV5BZmJkMDRjYzEtMWI3Ny00OWE3LWJlNTItMGQ1MTQzMzc3NDY5XkEyXkFqcGc@._V1_UX600_.jpg",
+          "year": "2024",
+          "imdbRating": "8.7"
+        },
+        "tt1355642": {
+          "imdbId": "tt1355642",
+          "title": "Fullmetal Alchemist: Brotherhood",
+          "type": "series",
+          "season": 1,
+          "episode": 1,
+          "episodeTitle": "Fullmetal Alchemist",
+          "progressPercent": 5,
+          "elapsedSeconds": 180,
+          "durationSeconds": 3600,
+          "updatedAt": "2026-11-30T19:23:43.507Z",
+          "deviceLabel": "Firefox Android (Anti-Ad)",
+          "posterUrl": "https://m.media-amazon.com/images/M/MV5BMzNiODA5NjYtYWExZS00OTc4LTg3N2ItYWYwYTUyYmM5MWViXkEyXkFqcGc@._V1_UX600_.jpg",
+          "year": "2009–2010",
+          "imdbRating": "9.1"
+        }
+      },
+      "customLists": [
+        {
+          "id": "list-favs",
+          "name": "Favoritos IMDb",
+          "description": "Películas y series imprescindibles para ver en pantalla grande",
+          "iconName": "star",
+          "itemIds": [
+            "tt15239678",
+            "tt0816692",
+            "tt11198330",
+            "tt1856101"
+          ],
+          "updatedAt": "2026-11-30T03:02:18.969Z"
+        },
+        {
+          "id": "list-firetv",
+          "name": "Fin de Semana en Fire Stick",
+          "description": "Seleccionadas para maratón nocturno en la TV de la sala",
+          "iconName": "tv",
+          "itemIds": [
+            "tt2788316",
+            "tt0903747",
+            "tt4158110",
+            "tt13443470"
+          ],
+          "updatedAt": "2026-11-30T03:02:18.969Z"
+        },
+        {
+          "id": "list-android",
+          "name": "Para Viajes en Android",
+          "description": "Episodios ágiles y thrillers para continuar desde el móvil",
+          "iconName": "smartphone",
+          "itemIds": [
+            "tt11280740",
+            "tt7366338",
+            "tt0468569"
+          ],
+          "updatedAt": "2026-11-30T03:02:18.969Z"
+        }
+      ],
+      "customMediaCache": {},
+      "devices": [
+        {
+          "id": "dev-1796011748012",
+          "name": "Firefox Android (Anti-Ad)",
+          "platform": "Android",
+          "lastSyncAt": "2026-11-30T19:23:43.618Z"
+        },
+        {
+          "id": "dev-firestick-main",
+          "name": "Fire TV Stick 4K Max (Sala)",
+          "platform": "Fire Stick TV",
+          "lastSyncAt": "2026-11-30T02:47:18.969Z"
+        },
+        {
+          "id": "dev-android-phone",
+          "name": "Dispositivo Android Personal",
+          "platform": "Android",
+          "lastSyncAt": "2026-11-30T04:05:50.265Z"
+        },
+        {
+          "id": "dev-web-browser",
+          "name": "Navegador Principal",
+          "platform": "Web Desktop",
+          "lastSyncAt": "2026-11-30T03:02:18.969Z"
+        }
+      ],
+      "updatedAt": "2026-11-30T19:23:43.618Z"
+    }
+  },
+  "encryptedVaults": {}
+}

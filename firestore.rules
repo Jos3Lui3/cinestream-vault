@@ -1,0 +1,633 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Master Gate: verify parent UserVault exists and is owned by caller
+    function hasValidParentVault(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBoundedMapList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // 3. Entity Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
+    function isValidUserVault(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'activeDomain',
+          'autoSwitchDomain',
+          'adShieldLevel',
+          'animeExternalDomain',
+          'uiLanguage',
+          'subtitleLanguage',
+          'subtitleDsLang',
+          'subtitleFontSize',
+          'activeProfileId',
+          'deviceNames',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'activeDomain',
+          'autoSwitchDomain',
+          'adShieldLevel',
+          'animeExternalDomain',
+          'uiLanguage',
+          'subtitleLanguage',
+          'subtitleDsLang',
+          'subtitleFontSize',
+          'activeProfileId',
+          'tvCastImdbId',
+          'tvCastTitle',
+          'tvCastType',
+          'tvCastSeason',
+          'tvCastEpisode',
+          'tvCastSentBy',
+          'deviceNames',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isStringBounded(data.displayName, 1, 80)
+        && isStringBounded(data.activeDomain, 3, 120)
+        && data.autoSwitchDomain is bool
+        && data.adShieldLevel in ['firefox_native', 'proxy', 'strict']
+        && isStringBounded(data.animeExternalDomain, 0, 256)
+        && data.uiLanguage in ['es', 'en', 'pt']
+        && isStringBounded(data.subtitleLanguage, 1, 64)
+        && isStringBounded(data.subtitleDsLang, 1, 16)
+        && data.subtitleFontSize in ['normal', 'large', 'tv']
+        && isStringBounded(data.activeProfileId, 1, 64)
+        && data.activeProfileId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('tvCastImdbId' in data) || isStringBounded(data.tvCastImdbId, 0, 32))
+        && (!('tvCastTitle' in data) || isStringBounded(data.tvCastTitle, 0, 160))
+        && (!('tvCastType' in data) || data.tvCastType in ['none', 'movie', 'series'])
+        && (!('tvCastSeason' in data) || (data.tvCastSeason is number && data.tvCastSeason >= 0 && data.tvCastSeason <= 500))
+        && (!('tvCastEpisode' in data) || (data.tvCastEpisode is number && data.tvCastEpisode >= 0 && data.tvCastEpisode <= 5000))
+        && (!('tvCastSentBy' in data) || isStringBounded(data.tvCastSentBy, 0, 80))
+        && isBoundedStringList(data.deviceNames, 15)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchProgress(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'imdbId',
+          'title',
+          'type',
+          'progressPercent',
+          'elapsedSeconds',
+          'durationSeconds',
+          'deviceLabel',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'imdbId',
+          'title',
+          'type',
+          'season',
+          'episode',
+          'episodeTitle',
+          'progressPercent',
+          'elapsedSeconds',
+          'durationSeconds',
+          'deviceLabel',
+          'posterUrl',
+          'year',
+          'imdbRating',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.imdbId, 2, 64)
+        && data.imdbId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.imdbId == docId
+        && isStringBounded(data.title, 1, 180)
+        && data.type in ['movie', 'series']
+        && (!('season' in data) || (data.season is number && data.season >= 0 && data.season <= 500))
+        && (!('episode' in data) || (data.episode is number && data.episode >= 0 && data.episode <= 5000))
+        && (!('episodeTitle' in data) || isStringBounded(data.episodeTitle, 0, 180))
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && isStringBounded(data.deviceLabel, 1, 80)
+        && (!('posterUrl' in data) || isStringBounded(data.posterUrl, 0, 512))
+        && (!('year' in data) || isStringBounded(data.year, 0, 20))
+        && (!('imdbRating' in data) || isStringBounded(data.imdbRating, 0, 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomList(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'name',
+          'description',
+          'iconName',
+          'itemIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'name',
+          'description',
+          'iconName',
+          'itemIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == docId
+        && isStringBounded(data.name, 1, 80)
+        && isStringBounded(data.description, 0, 240)
+        && isStringBounded(data.iconName, 1, 32)
+        && isBoundedStringList(data.itemIds, 250)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchedSeries(data, userId, docId) {
+      return data.keys().hasAll(['ownerId', 'imdbId', 'episodes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'imdbId', 'episodes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.imdbId, 2, 64)
+        && data.imdbId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.imdbId == docId
+        && isBoundedStringList(data.episodes, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomSaga(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'title',
+          'category',
+          'description',
+          'coverImdbId',
+          'popularityRank',
+          'genres',
+          'subLevels',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'title',
+          'category',
+          'description',
+          'coverImdbId',
+          'popularityRank',
+          'genres',
+          'subLevels',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == docId
+        && isStringBounded(data.title, 1, 120)
+        && data.category in ['Fantasía', 'Ciencia Ficción', 'Acción', 'Superhéroes', 'Animación', 'Terror', 'Clásicos', 'Suspense']
+        && isStringBounded(data.description, 0, 320)
+        && isStringBounded(data.coverImdbId, 2, 32)
+        && data.coverImdbId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.popularityRank is number && data.popularityRank >= 0 && data.popularityRank <= 10000
+        && isBoundedStringList(data.genres, 10)
+        && isBoundedMapList(data.subLevels, 15)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSportsSource(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'name',
+          'url',
+          'backupUrls',
+          'category',
+          'blocksIframe',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'name',
+          'url',
+          'backupUrls',
+          'category',
+          'blocksIframe',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == docId
+        && isStringBounded(data.name, 1, 100)
+        && isStringBounded(data.url, 8, 512)
+        && data.url.matches('^https?://.+')
+        && isBoundedStringList(data.backupUrls, 8)
+        && isStringBounded(data.category, 1, 64)
+        && data.blocksIframe is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHouseholdProfile(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'name',
+          'avatarColor',
+          'isKidsMode',
+          'pinHash',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'name',
+          'avatarColor',
+          'isKidsMode',
+          'pinHash',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.id, 1, 64)
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.id == docId
+        && isStringBounded(data.name, 1, 60)
+        && data.avatarColor in ['amber', 'teal', 'indigo', 'rose', 'emerald']
+        && data.isKidsMode is bool
+        && isStringBounded(data.pinHash, 0, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Match Blocks
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserVault(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserVault(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Preferences & Devices
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'activeDomain',
+            'autoSwitchDomain',
+            'adShieldLevel',
+            'animeExternalDomain',
+            'uiLanguage',
+            'subtitleLanguage',
+            'subtitleDsLang',
+            'subtitleFontSize',
+            'activeProfileId',
+            'deviceNames',
+            'updatedAt'
+          ])
+          ||
+          // Action: Update TV Cast Queue
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tvCastImdbId',
+            'tvCastTitle',
+            'tvCastType',
+            'tvCastSeason',
+            'tvCastEpisode',
+            'tvCastSentBy',
+            'updatedAt'
+          ])
+          ||
+          // Action: Full Vault Sync Update (Preferences + TV Queue)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'activeDomain',
+            'autoSwitchDomain',
+            'adShieldLevel',
+            'animeExternalDomain',
+            'uiLanguage',
+            'subtitleLanguage',
+            'subtitleDsLang',
+            'subtitleFontSize',
+            'activeProfileId',
+            'tvCastImdbId',
+            'tvCastTitle',
+            'tvCastType',
+            'tvCastSeason',
+            'tvCastEpisode',
+            'tvCastSentBy',
+            'deviceNames',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // 4a. Watch Progress Subcollection
+      match /watchProgress/{imdbId} {
+        allow get: if isValidId(userId) && isValidId(imdbId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchProgress(incoming(), userId, imdbId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchProgress(incoming(), userId, imdbId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().imdbId == existing().imdbId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'type',
+            'season',
+            'episode',
+            'episodeTitle',
+            'progressPercent',
+            'elapsedSeconds',
+            'durationSeconds',
+            'deviceLabel',
+            'posterUrl',
+            'year',
+            'imdbRating',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4b. Custom Lists Subcollection
+      match /customLists/{listId} {
+        allow get: if isValidId(userId) && isValidId(listId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && isValidCustomList(incoming(), userId, listId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && isValidCustomList(incoming(), userId, listId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'iconName',
+            'itemIds',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4c. Watched Series Episodes Subcollection
+      match /watchedSeries/{imdbId} {
+        allow get: if isValidId(userId) && isValidId(imdbId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchedSeries(incoming(), userId, imdbId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchedSeries(incoming(), userId, imdbId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().imdbId == existing().imdbId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['episodes', 'updatedAt'])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4d. Custom Sagas Subcollection
+      match /customSagas/{sagaId} {
+        allow get: if isValidId(userId) && isValidId(sagaId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sagaId)
+          && isValidCustomSaga(incoming(), userId, sagaId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sagaId)
+          && isValidCustomSaga(incoming(), userId, sagaId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'category',
+            'description',
+            'coverImdbId',
+            'popularityRank',
+            'genres',
+            'subLevels',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sagaId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4e. Sports Sources Subcollection
+      match /sportsSources/{sourceId} {
+        allow get: if isValidId(userId) && isValidId(sourceId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sourceId)
+          && isValidSportsSource(incoming(), userId, sourceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sourceId)
+          && isValidSportsSource(incoming(), userId, sourceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'url',
+            'backupUrls',
+            'category',
+            'blocksIframe',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sourceId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4f. Household Profiles Subcollection
+      match /profiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(profileId)
+          && isValidHouseholdProfile(incoming(), userId, profileId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(profileId)
+          && isValidHouseholdProfile(incoming(), userId, profileId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'avatarColor',
+            'isKidsMode',
+            'pinHash',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(profileId)
+          && hasValidParentVault(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CineStream Vault",
+  "description": "Centro multimedia personal con catálogo IMDb en tendencia, reproductor adaptable con actualización dinámica de dominios, listas personalizadas y sincronización multi-dispositivo compatible con Fire TV y Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

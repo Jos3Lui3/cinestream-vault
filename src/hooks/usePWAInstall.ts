@@ -1,0 +1,128 @@
+import { useEffect, useState } from 'react';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
+export interface NativeAndroidBridgeInfo {
+  isNativeApp: boolean;
+  isFireTv: boolean;
+  versionName?: string;
+  serverUrl?: string;
+}
+
+declare global {
+  interface Window {
+    __CINESTREAM_NATIVE_ANDROID__?: NativeAndroidBridgeInfo;
+    CineStreamNative?: {
+      isNativeApp?: () => boolean;
+      isFireTv?: () => boolean;
+      getAppVersion?: () => string;
+      openServerUrlDialog?: () => void;
+    };
+  }
+}
+
+function readNativeBridgeInfo(): NativeAndroidBridgeInfo | null {
+  if (typeof window === 'undefined') return null;
+  if (window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp) {
+    return window.__CINESTREAM_NATIVE_ANDROID__;
+  }
+  if (window.CineStreamNative?.isNativeApp?.()) {
+    return {
+      isNativeApp: true,
+      isFireTv: Boolean(window.CineStreamNative.isFireTv?.()),
+      versionName: window.CineStreamNative.getAppVersion?.()
+    };
+  }
+  return null;
+}
+
+export function usePWAInstall() {
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+  const [isFirefox, setIsFirefox] = useState(false);
+  const [isAndroidBrowser, setIsAndroidBrowser] = useState(false);
+  const [nativeInfo, setNativeInfo] = useState<NativeAndroidBridgeInfo | null>(() =>
+    readNativeBridgeInfo()
+  );
+
+  useEffect(() => {
+    const syncNativeBridge = () => {
+      const detected = readNativeBridgeInfo();
+      if (detected) {
+        setNativeInfo(detected);
+        setIsInstalled(true);
+      }
+    };
+
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+
+    const detectedNative = readNativeBridgeInfo();
+    if (detectedNative) {
+      setNativeInfo(detectedNative);
+    }
+    setIsInstalled(isStandalone || Boolean(detectedNative));
+
+    const userAgent = window.navigator.userAgent.toLowerCase();
+    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    setIsFirefox(userAgent.includes('firefox') || userAgent.includes('fxios'));
+    setIsAndroidBrowser(userAgent.includes('android'));
+
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener('cinestream:native-bridge-ready', syncNativeBridge);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('cinestream:native-bridge-ready', syncNativeBridge);
+    };
+  }, []);
+
+  const install = async () => {
+    if (!deferredPrompt) return false;
+    await deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+      return true;
+    }
+    return false;
+  };
+
+  const openNativeServerUrlDialog = () => {
+    if (typeof window !== 'undefined' && window.CineStreamNative?.openServerUrlDialog) {
+      window.CineStreamNative.openServerUrlDialog();
+    }
+  };
+
+  return {
+    isInstallable: Boolean(deferredPrompt) && !nativeInfo?.isNativeApp,
+    isInstalled,
+    isIOS,
+    isFirefox,
+    isAndroidBrowser,
+    isNativeAndroid: Boolean(nativeInfo?.isNativeApp),
+    isFireTvApk: Boolean(nativeInfo?.isFireTv),
+    nativeVersion: nativeInfo?.versionName ?? null,
+    nativeServerUrl: nativeInfo?.serverUrl ?? null,
+    openNativeServerUrlDialog,
+    install
+  };
+}
