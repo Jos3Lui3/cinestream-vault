@@ -34,11 +34,12 @@ jobs:
 
       - name: Rename APK for easy installation
         run: |
-          cp android-native/app/build/outputs/apk/release/app-release.apk CineStream-Vault-Android-FireTV.apk
+          APP_VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android-native/app/build.gradle.kts || echo "latest")
+          cp android-native/app/build/outputs/apk/release/app-release.apk "CineStream-Vault-v${APP_VER}-Android-FireTV.apk"
 
       - name: Upload Installable APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: CineStream-Vault-Android-FireTV-APK
-          path: CineStream-Vault-Android-FireTV.apk
+          path: CineStream-Vault-v*-Android-FireTV.apk
           retention-days: 30

@@ -176,9 +176,9 @@ class MainActivity : AppCompatActivity() {
             "run.app"
         )
 
-        // Firefox Mobile UA so Google OAuth never rejects Android WebView (disallowed_useragent)
+        // Clean modern Chrome Mobile UA (matches Blink WebView engine without "; wv)" token)
         private const val GOOGLE_AUTH_USER_AGENT =
-            "Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0"
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -553,6 +553,17 @@ class MainActivity : AppCompatActivity() {
                         super.onPageFinished(v, url)
                         CookieManager.getInstance().flush()
                     }
+
+                    override fun onReceivedError(
+                        v: WebView?,
+                        req: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(v, req, error)
+                        if (req?.isForMainFrame == true) {
+                            statusLabel.text = "Error de conexión (${error?.errorCode ?: 0})"
+                        }
+                    }
                 }
 
                 popupWebView.webChromeClient = object : WebChromeClient() {
@@ -565,8 +576,15 @@ class MainActivity : AppCompatActivity() {
                 authPopupContainer.addView(headerBar)
                 authPopupContainer.addView(popupWebView)
                 activePopupWebView = popupWebView
-                // Keep hidden until first allowed auth URL starts loading (prevents any white flash for blocked ad popups)
-                authPopupContainer.visibility = View.GONE
+                // Only show immediately if the main page is on La App's own host (prevents white flash from video iframe ads)
+                val currentMainHost = Uri.parse(webView.url ?: "").host?.lowercase() ?: ""
+                val configuredHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+                authPopupContainer.visibility =
+                    if (currentMainHost == configuredHost || currentMainHost.endsWith(".run.app")) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
 
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                 transport?.webView = popupWebView
