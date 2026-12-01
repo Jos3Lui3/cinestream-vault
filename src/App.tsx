@@ -2051,12 +2051,12 @@ export default function App() {
   return (
     <div
       data-tv-mode={isTvMode ? 'true' : 'false'}
-      className={`min-h-screen bg-[#07080C] text-slate-100 flex flex-col pb-20 md:pb-12 ${
+      className={`min-h-screen bg-[#07080C] text-slate-100 flex flex-col pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12 ${
         isTvMode ? 'text-[105%]' : ''
       }`}
     >
       {/* Top Bar Contract: Strict 1-row, 3-zone header separated by gap-8 */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-6 py-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80">
         {/* Zone 1: Single text element Brand wordmark */}
         <a
           href="#explorar"
@@ -3380,7 +3380,7 @@ export default function App() {
       {/* Mobile & Android Fixed Bottom Navigation Bar (< md:) */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 items-center h-16 px-1"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 items-center min-h-[4rem] pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] px-1"
       >
         {(
           [

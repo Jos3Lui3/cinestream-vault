@@ -1,7 +1,8 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import crypto from 'crypto';
 import dns from 'dns';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';

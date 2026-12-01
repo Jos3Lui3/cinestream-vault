@@ -684,7 +684,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       className="fixed inset-0 z-50 bg-[#090A0F]/98 backdrop-blur-md overflow-y-auto flex flex-col"
     >
       {/* Clean Compact Top Navigation Bar */}
-      <div className="sticky top-0 z-30 flex items-center justify-between gap-2.5 px-3 sm:px-6 py-2.5 bg-[#090A0F]/95 border-b border-slate-800/80">
+      <div className="sticky top-0 z-30 flex items-center justify-between gap-2.5 px-3 sm:px-6 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 bg-[#090A0F]/95 border-b border-slate-800/80">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <button
             type="button"

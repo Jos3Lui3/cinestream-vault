@@ -19,6 +19,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -34,6 +36,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -63,29 +66,97 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "cinestream_native_prefs"
         private const val KEY_SERVER_URL = "server_url"
 
-        // Native network-level Anti-Ad & Popup Blocker list
+        // Native network-level Anti-Ad, Fake-VPN & Popup Blocker list (blocks across ALL nested iframes)
         private val BLOCKED_AD_HOSTS = listOf(
             "popads.net",
             "popcash.net",
+            "popmyads.com",
             "adsterra.com",
             "highperformanceformat.com",
+            "highrevenuegate.com",
+            "effectivegatecpm.com",
+            "profitablegatecpm.com",
+            "topcreativeformat.com",
+            "betteradsystem.com",
+            "wayfarerorthodox.com",
             "propellerads.com",
             "monetag.com",
             "alwingulla.com",
             "exoclick.com",
+            "exosrv.com",
             "juicyads.com",
             "doubleclick.net",
             "googlesyndication.com",
             "adservice.google.com",
+            "imasdk.googleapis.com",
             "acscdn.com",
             "histats.com",
+            "dtscout.com",
+            "amung.us",
+            "mc.yandex.ru",
             "onclickalgo.com",
             "onclickmax.com",
+            "onclickperformance.com",
             "hilltopads.net",
             "trafficjunky.net",
+            "trafficstars.com",
             "tapad.com",
             "outbrain.com",
-            "taboola.com"
+            "taboola.com",
+            "clickadu.com",
+            "admaven.com",
+            "adcash.com",
+            "tsyndicate.com",
+            "magsrv.com",
+            "realsrv.com",
+            "bidgear.com",
+            "rtmark.net",
+            "pushame.com",
+            "pushengage.com",
+            "adsco.re",
+            "galaksion.com",
+            "evadav.com",
+            "richpush.co",
+            "zeropark.com",
+            "bidvertiser.com",
+            "adskeeper.com",
+            "mgid.com",
+            "adspyglass.com",
+            "springserve.com",
+            "spotxchange.com",
+            "criteo.com",
+            "pubmatic.com",
+            "adnxs.com",
+            "adsrvr.org",
+            "rubiconproject.com",
+            "openx.net",
+            "smartadserver.com",
+            "revcontent.com",
+            "a-ads.com",
+            "stripchat.com",
+            "chaturbate.com",
+            "bongacams.com",
+            "1xbet.com",
+            "mostbet.com",
+            "bet365.com",
+            "stake.com"
+        )
+
+        // URL path fragments used by in-player fake-VPN modals & VAST/popunder scripts
+        private val BLOCKED_URL_FRAGMENTS = listOf(
+            "popunder",
+            "/pop.js",
+            "vast.xml",
+            "/vpaid",
+            "pagead/",
+            "adserver",
+            "fakevpn",
+            "install-vpn",
+            "antiadblock"
+        )
+
+        private val SAFE_MEDIA_EXTENSIONS = listOf(
+            ".m3u8", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s"
         )
 
         // Trusted Google Auth / Firebase popup domains allowed inside OAuth modal
@@ -104,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#090A0F"))
@@ -137,6 +208,36 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(errorOverlay)
         rootContainer.addView(fullscreenContainer)
         setContentView(rootContainer)
+
+        // Keep dark obsidian system bars with crisp light icons on Android 10-15+
+        val insetsController = WindowInsetsControllerCompat(window, rootContainer)
+        insetsController.isAppearanceLightStatusBars = false
+        insetsController.isAppearanceLightNavigationBars = false
+
+        // Strictly constrain WebView between status bar (top) and navigation bar / keyboard (bottom)
+        // so Samsung/Android < O ||| buttons NEVER overlap La App's bottom navigation tabs!
+        if (!isFireOrAndroidTv) {
+            ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
+                val bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or
+                        WindowInsetsCompat.Type.displayCutout() or
+                        WindowInsetsCompat.Type.ime()
+                )
+                val lp = (webView.layoutParams as? FrameLayout.LayoutParams)
+                    ?: FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                if (lp.leftMargin != bars.left || lp.topMargin != bars.top ||
+                    lp.rightMargin != bars.right || lp.bottomMargin != bars.bottom
+                ) {
+                    lp.setMargins(bars.left, bars.top, bars.right, bars.bottom)
+                    webView.layoutParams = lp
+                }
+                WindowInsetsCompat.CONSUMED
+            }
+            rootContainer.post { ViewCompat.requestApplyInsets(rootContainer) }
+        }
 
         configureWebView(webView)
         setupBackNavigation()
@@ -181,8 +282,20 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val host = request?.url?.host?.lowercase() ?: return null
-                if (BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }) {
+                val uri = request?.url ?: return null
+                val host = uri.host?.lowercase() ?: return null
+                val fullUrl = uri.toString().lowercase()
+                val pathLower = uri.path?.lowercase() ?: ""
+
+                // Never interfere with actual video/subtitle streams
+                if (SAFE_MEDIA_EXTENSIONS.any { pathLower.endsWith(it) }) {
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                val isBlockedHost = BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }
+                val isBlockedPattern = BLOCKED_URL_FRAGMENTS.any { fullUrl.contains(it) }
+
+                if (isBlockedHost || isBlockedPattern) {
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -272,6 +385,38 @@ class MainActivity : AppCompatActivity() {
                 exitCustomFullscreen()
             }
 
+            // Block fake VPN / ad JS alert/confirm/prompt dialogs injected by video iframes
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                result?.cancel()
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                result?.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
+                result?.cancel()
+                return true
+            }
+
             // Support Google Sign-In / Firebase Auth popup windows cleanly while blocking ad popups!
             @SuppressLint("SetJavaScriptEnabled")
             override fun onCreateWindow(
@@ -344,6 +489,7 @@ class MainActivity : AppCompatActivity() {
         if (!isFireOrAndroidTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             exitImmersiveMode()
+            ViewCompat.requestApplyInsets(rootContainer)
         }
     }
 
