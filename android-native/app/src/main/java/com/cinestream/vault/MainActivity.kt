@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
             "stake.com"
         )
 
-        // URL path fragments used by in-player fake-VPN modals & VAST/popunder scripts
+        // URL path fragments used by in-player fake-VPN modals, QR scams & VAST/popunder scripts
         private val BLOCKED_URL_FRAGMENTS = listOf(
             "popunder",
             "/pop.js",
@@ -158,7 +158,13 @@ class MainActivity : AppCompatActivity() {
             "adserver",
             "fakevpn",
             "install-vpn",
-            "antiadblock"
+            "antiadblock",
+            "doubleclick",
+            "adclick",
+            "adnetwork",
+            "clk.tradedoubler",
+            "betting",
+            "casino"
         )
 
         private val SAFE_MEDIA_EXTENSIONS = listOf(
@@ -192,6 +198,16 @@ class MainActivity : AppCompatActivity() {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (isFireOrAndroidTv) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#090A0F"))
@@ -454,6 +470,10 @@ class MainActivity : AppCompatActivity() {
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
+                // Never allow popup windows (QR/VPN/betting ads) while the video player is open
+                if (isTvPlayerOpen) {
+                    return false
+                }
                 closeAuthPopup()
 
                 val popupWebView = WebView(this@MainActivity).apply {
@@ -581,15 +601,8 @@ class MainActivity : AppCompatActivity() {
                 authPopupContainer.addView(headerBar)
                 authPopupContainer.addView(popupWebView)
                 activePopupWebView = popupWebView
-                // Only show immediately if the main page is on La App's own host (prevents white flash from video iframe ads)
-                val currentMainHost = Uri.parse(webView.url ?: "").host?.lowercase() ?: ""
-                val configuredHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
-                authPopupContainer.visibility =
-                    if (currentMainHost == configuredHost || currentMainHost.endsWith(".run.app")) {
-                        View.VISIBLE
-                    } else {
-                        View.GONE
-                    }
+                // Keep hidden until onPageStarted/shouldOverrideUrlLoading verifies a trusted Google/Firebase auth URL
+                authPopupContainer.visibility = View.GONE
 
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                 transport?.webView = popupWebView
@@ -630,6 +643,24 @@ class MainActivity : AppCompatActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && (isFireOrAndroidTv || customView != null)) {
+            enterImmersiveMode()
+        }
     }
 
     private fun exitImmersiveMode() {
@@ -700,8 +731,11 @@ class MainActivity : AppCompatActivity() {
               if (active && active.tagName === 'IFRAME') {
                 active.blur();
                 document.body.focus();
+                active = document.body;
               }
+              var isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
               if ('$safeKey' === 'Enter') {
+                if (isInput) return;
                 if (active && active !== document.body && typeof active.click === 'function') {
                   active.click();
                   return;
@@ -718,7 +752,7 @@ class MainActivity : AppCompatActivity() {
     private fun dispatchTvMediaAction(action: String) {
         val safeAction = action.replace("'", "")
         webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('cinestream:tv-media-key', { detail: '$safeAction' }));",
+            "window.dispatchEvent(new CustomEvent('cinestream:tv-media-key', { detail: { action: '$safeAction' } }));",
             null
         )
     }
@@ -792,20 +826,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // CRITICAL FIRE TV FIX: While video player modal is open, route D-Pad directly to La App's TV controls
-        // so Android WebView NEVER drops cursor focus into El Sitio's cross-origin iframe volume slider!
-        if (isFireOrAndroidTv && isTvPlayerOpen && customView == null && authPopupContainer.visibility != View.VISIBLE) {
-            val mappedKey = when (code) {
+        // CRITICAL FIRE TV NAVIGATION ENGINE:
+        // Route ALL D-Pad arrows directly to La App's exact row-based TV navigation engine so
+        // Android WebView's erratic C++ spatial focus NEVER fights JS or falls into El Sitio's iframe!
+        // Keep DPAD_CENTER passing natively when an input is focused so Fire OS keyboard opens cleanly.
+        if (isFireOrAndroidTv && customView == null && authPopupContainer.visibility != View.VISIBLE && errorOverlay.visibility != View.VISIBLE) {
+            val mappedArrow = when (code) {
                 KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
                 KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
                 KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
                 KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "Enter"
                 else -> null
             }
-            if (mappedKey != null) {
+            if (mappedArrow != null) {
                 if (event.action == KeyEvent.ACTION_DOWN) {
-                    dispatchJsKeyToWindow(mappedKey)
+                    dispatchJsKeyToWindow(mappedArrow)
+                }
+                return true
+            }
+            if (isTvPlayerOpen && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    dispatchJsKeyToWindow("Enter")
                 }
                 return true
             }

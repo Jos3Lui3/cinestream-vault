@@ -730,7 +730,75 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     setSubClockSeconds(nextSec);
   };
 
-  // Notify native Fire TV APK that the player is open so D-pad stays on Mando Directo (never trapped in iframe volume slider)
+  // TV Mode Fullscreen HUD & Episodes Drawer State
+  const [showTvHud, setShowTvHud] = useState<boolean>(true);
+  const [showTvEpisodesDrawer, setShowTvEpisodesDrawer] = useState<boolean>(false);
+  const tvHudHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const revealTvHud = () => {
+    setShowTvHud(true);
+    if (tvHudHideTimerRef.current) {
+      clearTimeout(tvHudHideTimerRef.current);
+      tvHudHideTimerRef.current = null;
+    }
+    if (livePlayerStatus === 'playing' && !showTvEpisodesDrawer) {
+      tvHudHideTimerRef.current = setTimeout(() => {
+        setShowTvHud(false);
+      }, 5500);
+    }
+  };
+
+  useEffect(() => {
+    if (!isTvMode) return;
+    if (tvHudHideTimerRef.current) {
+      clearTimeout(tvHudHideTimerRef.current);
+      tvHudHideTimerRef.current = null;
+    }
+    if (livePlayerStatus === 'playing' && showTvHud && !showTvEpisodesDrawer) {
+      tvHudHideTimerRef.current = setTimeout(() => {
+        setShowTvHud(false);
+      }, 5500);
+    }
+    return () => {
+      if (tvHudHideTimerRef.current) clearTimeout(tvHudHideTimerRef.current);
+    };
+  }, [isTvMode, livePlayerStatus, showTvHud, showTvEpisodesDrawer]);
+
+  useEffect(() => {
+    if (!isTvMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'Enter'
+      ) {
+        revealTvHud();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTvMode, livePlayerStatus, showTvEpisodesDrawer]);
+
+  // Instant 1-tap mirror cycling for Fire TV (always advances to the next server if one shows an ad/QR)
+  const handleCycleNextMirror = () => {
+    const validMirrors = mirrors.length > 0 ? mirrors.map(m => m.domain) : ['vidsrc.sh', 'vidsrc.icu', 'vidsrc.cc', 'vidsrc.xyz'];
+    const idx = validMirrors.indexOf(activeDomain);
+    const nextDomain = validMirrors[(idx + 1) % validMirrors.length];
+    if (nextDomain && nextDomain !== activeDomain) {
+      setIsRotatingMirror(true);
+      onChangeDomain(nextDomain);
+      setResumeStartAt(elapsedSeconds);
+      setIframeKey(prev => prev + 1);
+      setTimeout(() => setIsRotatingMirror(false), 500);
+    } else {
+      void handleTriggerAutoRotate();
+    }
+  };
+
+  // Notify native Fire TV APK that the player is open so D-pad stays on TV HUD (never trapped in iframe volume slider)
   useEffect(() => {
     if (!isTvMode) return;
     window.CineStreamNative?.setTvPlayerOpen?.(true);
@@ -756,6 +824,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   tvMediaHandlersRef.current = {
     togglePlayPause: () => {
+      revealTvHud();
       if (livePlayerStatus === 'playing') {
         sendVidSrcCommand('pause');
         setLivePlayerStatus('paused');
@@ -764,19 +833,30 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         handleDirectPlayClick();
       }
     },
-    play: () => handleDirectPlayClick(),
+    play: () => {
+      revealTvHud();
+      handleDirectPlayClick();
+    },
     pause: () => {
+      revealTvHud();
       sendVidSrcCommand('pause');
       setLivePlayerStatus('paused');
       setSubClockRunning(false);
     },
-    rewind: () => handleRemoteSeekDelta(-10),
-    fastForward: () => handleRemoteSeekDelta(10)
+    rewind: () => {
+      revealTvHud();
+      handleRemoteSeekDelta(-10);
+    },
+    fastForward: () => {
+      revealTvHud();
+      handleRemoteSeekDelta(10);
+    }
   };
 
   useEffect(() => {
     const onTvMediaKey = (e: Event) => {
-      const action = (e as CustomEvent<{ action?: string }>).detail?.action;
+      const rawDetail = (e as CustomEvent<string | { action?: string }>).detail;
+      const action = typeof rawDetail === 'string' ? rawDetail : rawDetail?.action;
       if (!action) return;
       if (action === 'play_pause') tvMediaHandlersRef.current.togglePlayPause();
       else if (action === 'play') tvMediaHandlersRef.current.play();
@@ -792,6 +872,285 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const firefoxAndroidIntentUrl = currentAppUrl.startsWith('https://')
     ? `intent://${currentAppUrl.replace(/^https:\/\//, '')}#Intent;scheme=https;package=org.mozilla.firefox;end`
     : currentAppUrl;
+
+  // DEDICATED 100% FULLSCREEN EDGE-TO-EDGE FIRE TV PLAYER (Zero half-screen box, zero clutter)
+  if (isTvMode) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Reproductor TV de ${item.title}`}
+        className="fixed inset-0 z-50 w-screen h-screen bg-black overflow-hidden select-none"
+      >
+        {/* 100% Full-Screen Edge-to-Edge Video Iframe */}
+        <div ref={playerContainerRef} className="absolute inset-0 w-full h-full bg-black">
+          {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
+            <iframe
+              ref={iframeRef}
+              key={`${embedUrl}-${adShieldLevel}-${iframeKey}`}
+              src={embedUrl}
+              title={`Reproductor ${item.title}`}
+              tabIndex={-1}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+              referrerPolicy="no-referrer"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key={`${embedUrl}-native-${iframeKey}`}
+              src={embedUrl}
+              title={`Reproductor ${item.title}`}
+              tabIndex={-1}
+              referrerPolicy="no-referrer"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          )}
+        </div>
+
+        {/* Subtle Top Title Banner (auto-hides with HUD) */}
+        <div
+          className={`pointer-events-none absolute top-0 left-0 right-0 z-20 px-8 pt-6 pb-14 bg-gradient-to-b from-black/85 via-black/40 to-transparent transition-opacity duration-300 ${
+            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-white truncate drop-shadow">
+                {item.title}
+                {item.type === 'series' ? ` · T${season}:E${episode}` : ''}
+              </h2>
+              <p className="text-xs font-mono text-slate-300 mt-1 tabular-nums">
+                Servidor: {activeDomain} · {formatSecondsToTimestamp(elapsedSeconds)}
+                {livePlayerStatus !== 'playing'
+                  ? ' · Si sale anuncio o no arranca, pulsa «Cambiar Servidor»'
+                  : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Optional Clean Series Episodes Overlay Drawer */}
+        {showTvEpisodesDrawer && item.type === 'series' && (
+          <div className="absolute inset-x-8 bottom-28 z-30 max-h-[55vh] rounded-2xl bg-[#0D1018]/95 border border-white/15 p-5 shadow-2xl flex flex-col gap-4 overflow-hidden">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-display text-lg font-bold text-white">
+                Episodios · {item.title} (T{season})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowTvEpisodesDrawer(false)}
+                className="min-h-[42px] px-4 py-1.5 rounded-xl bg-slate-800 text-white text-xs font-bold"
+              >
+                Cerrar Episodios
+              </button>
+            </div>
+
+            <div
+              data-tv-row-group="true"
+              className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none"
+            >
+              {availableSeasons.map(sNum => (
+                <button
+                  key={sNum}
+                  type="button"
+                  onClick={() => {
+                    setSeason(sNum);
+                    setEpisode(1);
+                    setElapsedSeconds(0);
+                    setResumeStartAt(0);
+                    setIframeKey(prev => prev + 1);
+                  }}
+                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 ${
+                    season === sNum
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-900 border border-slate-700 text-slate-200'
+                  }`}
+                >
+                  Temporada {sNum}
+                </button>
+              ))}
+            </div>
+
+            <div
+              data-tv-row-group="true"
+              className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none"
+            >
+              {currentSeasonEpisodes.map(ep => {
+                const isActiveEp = ep.episode === episode;
+                return (
+                  <button
+                    key={ep.episode}
+                    type="button"
+                    onClick={() => {
+                      setEpisode(ep.episode);
+                      setElapsedSeconds(0);
+                      setResumeStartAt(0);
+                      setIframeKey(prev => prev + 1);
+                      setShowTvEpisodesDrawer(false);
+                    }}
+                    className={`min-w-[200px] max-w-[220px] p-3.5 rounded-xl border text-left shrink-0 flex flex-col gap-1 ${
+                      isActiveEp
+                        ? 'bg-amber-500/20 border-amber-400 text-white'
+                        : 'bg-slate-900/90 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <span className="text-xs font-mono text-amber-400 font-bold">
+                      Episodio {ep.episode}
+                    </span>
+                    <span className="text-sm font-semibold truncate">{ep.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Netflix / Prime Video-Style Auto-Hiding Bottom TV Controls HUD */}
+        <div
+          className={`absolute bottom-0 left-0 right-0 z-20 px-8 pt-12 pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-300 ${
+            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div
+            data-tv-row-group="true"
+            className="flex items-center justify-center flex-wrap gap-3"
+          >
+            <button
+              type="button"
+              autoFocus
+              data-tv-autofocus="true"
+              onClick={() => {
+                revealTvHud();
+                if (livePlayerStatus === 'playing') {
+                  sendVidSrcCommand('pause');
+                  setLivePlayerStatus('paused');
+                  setSubClockRunning(false);
+                } else {
+                  handleDirectPlayClick();
+                }
+              }}
+              className="min-h-[48px] px-6 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-sm flex items-center gap-2 whitespace-nowrap"
+            >
+              {livePlayerStatus === 'playing' ? (
+                <>
+                  <Pause className="w-4 h-4 fill-current" />
+                  <span>Pausar</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Reproducir</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvHud();
+                handleRemoteSeekDelta(-10);
+              }}
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Rewind className="w-4 h-4 text-amber-400" />
+              <span>-10s</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvHud();
+                handleRemoteSeekDelta(10);
+              }}
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FastForward className="w-4 h-4 text-amber-400" />
+              <span>+10s</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvHud();
+                const nextMute = !isMuted;
+                setIsMuted(nextMute);
+                sendVidSrcCommand(nextMute ? 'mute' : 'unmute');
+              }}
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {isMuted ? (
+                <>
+                  <VolumeX className="w-4 h-4 text-rose-400" />
+                  <span>Audio</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-4 h-4 text-amber-400" />
+                  <span>Silenciar</span>
+                </>
+              )}
+            </button>
+
+            {item.type === 'series' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    revealTvHud();
+                    setShowTvEpisodesDrawer(prev => !prev);
+                  }}
+                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Tv className="w-4 h-4 text-amber-400" />
+                  <span>Episodios</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    revealTvHud();
+                    handleNextEpisode();
+                  }}
+                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <SkipForward className="w-4 h-4 text-amber-400" />
+                  <span>Siguiente</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvHud();
+                handleCycleNextMirror();
+              }}
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-amber-500/40 text-amber-300 font-bold text-sm flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRotatingMirror ? 'animate-spin' : ''}`} />
+              <span>Cambiar Servidor</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                persistCurrentProgress();
+                onClose();
+              }}
+              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-rose-600/85 text-white font-bold text-sm flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Salir</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -2,12 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   Captions,
   Check,
+  Cloud,
   Database,
   Globe,
   KeyRound,
   Languages,
   Lock,
+  LogOut,
   Plus,
+  QrCode,
+  RefreshCw,
   RotateCcw,
   Scale,
   Server,
@@ -272,6 +276,188 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
     setProfileFeedback('PIN de 4 dígitos guardado.');
     setTimeout(() => setProfileFeedback(null), 2400);
   };
+
+  // DEDICATED STREAMLINED FIRE TV SETTINGS (Zero clutter; advanced tools stay on Android Phone)
+  if (isTvMode) {
+    return (
+      <div className="flex flex-col gap-6 max-w-4xl">
+        <div className="pb-4 border-b border-slate-800/80">
+          <h2 className="font-display text-2xl font-bold text-white tracking-tight">
+            Ajustes de Fire TV
+          </h2>
+          <p className="text-sm text-slate-400 mt-1">
+            Solo lo esencial para tu televisor. Las opciones avanzadas (espejos manuales, respaldos JSON y E2EE) se configuran desde tu teléfono Android y se sincronizan solas.
+          </p>
+        </div>
+
+        {/* Block 1: Cuenta Google y Vinculación por QR */}
+        <section
+          data-tv-row-section="true"
+          className="bg-[#11141E] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <Cloud className="w-6 h-6 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-white">
+                  {cloudUser ? `Cuenta Conectada: ${cloudUser.email || cloudUser.displayName}` : 'Vincular Cuenta de Google'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {cloudUser
+                    ? 'Tus listas, progreso de Continuar Viendo y perfiles se sincronizan en tiempo real.'
+                    : 'Escanea el código QR con tu teléfono para conectar tu cuenta sin escribir con el control.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div data-tv-row-group="true" className="flex flex-wrap items-center gap-3">
+            {cloudUser ? (
+              <>
+                <button
+                  type="button"
+                  data-tv-autofocus="true"
+                  onClick={() => void onForceFirebaseSync()}
+                  className="min-h-[48px] px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm flex items-center gap-2"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isCloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>Sincronizar Ahora</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignOut()}
+                  className="min-h-[48px] px-5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 font-semibold text-sm flex items-center gap-2"
+                >
+                  <LogOut className="w-4 h-4 text-rose-400" />
+                  <span>Cerrar Sesión</span>
+                </button>
+              </>
+            ) : (
+              onOpenTvQrAuth && (
+                <button
+                  type="button"
+                  data-tv-autofocus="true"
+                  onClick={onOpenTvQrAuth}
+                  className="min-h-[50px] px-6 py-3 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-sm flex items-center gap-2.5"
+                >
+                  <QrCode className="w-5 h-5" />
+                  <span>Vincular TV con Código QR</span>
+                </button>
+              )
+            )}
+          </div>
+        </section>
+
+        {/* Block 2: Perfiles */}
+        <section
+          data-tv-row-section="true"
+          className="bg-[#11141E] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center gap-2.5 text-white">
+            <Users className="w-5 h-5 text-amber-400" />
+            <h3 className="font-display text-lg font-bold">Cambiar de Perfil</h3>
+          </div>
+          <div data-tv-row-group="true" className="flex flex-wrap items-center gap-3">
+            {profiles.map(profile => {
+              const isActive = profile.id === activeProfileId;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  onClick={() => onSwitchProfile(profile.id)}
+                  className={`min-h-[48px] px-5 py-2.5 rounded-xl border text-sm font-bold flex items-center gap-2 ${
+                    isActive
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <User className="w-4 h-4" />
+                  <span>{profile.name}</span>
+                  {isActive && <span>✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Block 3: Idioma y Subtítulos */}
+        <section
+          data-tv-row-section="true"
+          className="bg-[#11141E] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center gap-2.5 text-white">
+            <Captions className="w-5 h-5 text-amber-400" />
+            <h3 className="font-display text-lg font-bold">Idioma y Subtítulos</h3>
+          </div>
+          <div data-tv-row-group="true" className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleQuickToggleEsEn}
+              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-semibold text-sm flex items-center gap-2"
+            >
+              <Globe className="w-4 h-4 text-amber-400" />
+              <span>Idioma App: {uiPrefs.uiLanguage === 'es' ? 'Español' : 'English'}</span>
+            </button>
+            {(
+              [
+                { id: 'normal', label: 'Subtítulos: Normal' },
+                { id: 'large', label: 'Subtítulos: Grande' },
+                { id: 'tv', label: 'Subtítulos: TV Gigante' }
+              ] as const
+            ).map(opt => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectSubtitleFontSize(opt.id)}
+                className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-sm font-semibold ${
+                  uiPrefs.subtitleFontSize === opt.id
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                    : 'bg-slate-900 border-slate-700 text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Block 4: 1-Tap Server Switch (No technical clutter) */}
+        <section
+          data-tv-row-section="true"
+          className="bg-[#11141E] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center gap-2.5 text-white">
+            <Server className="w-5 h-5 text-amber-400" />
+            <div>
+              <h3 className="font-display text-lg font-bold">Servidor de Video</h3>
+              <p className="text-xs text-slate-400">
+                Servidor actual: <span className="font-mono text-amber-300">{activeDomain}</span>
+              </p>
+            </div>
+          </div>
+          <div data-tv-row-group="true" className="flex flex-wrap items-center gap-3">
+            {mirrors.slice(0, 4).map(m => {
+              const isCurrent = m.domain === activeDomain;
+              return (
+                <button
+                  key={m.domain}
+                  type="button"
+                  onClick={() => void onSelectDomain(m.domain)}
+                  className={`min-h-[48px] px-5 py-2.5 rounded-xl border text-sm font-mono font-bold ${
+                    isCurrent
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  {m.domain} {isCurrent ? '✓' : ''}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-7">

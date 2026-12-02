@@ -128,6 +128,10 @@ export const TvNavigationRail: React.FC<TvNavigationRailProps> = ({
             <span className="truncate">Salir Modo TV</span>
           </button>
         )}
+
+        <p className="px-2 pt-1 text-[10px] text-slate-500 leading-snug">
+          Atrás: volver al menú · ≡: opciones
+        </p>
       </div>
     </aside>
   );

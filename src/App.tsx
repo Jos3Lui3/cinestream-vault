@@ -2562,7 +2562,10 @@ export default function App() {
 
         {/* RECEIVED "VER EN MI TV / FIRE STICK" CAST QUEUE BANNER */}
         {account.tvCastQueue && (
-          <div className="bg-[#11141F] border border-amber-500/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+          <div
+            data-tv-row-section="true"
+            className="bg-[#11141F] border border-amber-500/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl"
+          >
             <div className="flex items-center gap-3.5 min-w-0">
               {account.tvCastQueue.posterUrl ? (
                 <img
@@ -2592,7 +2595,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div data-tv-row-group="true" className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handlePlayFromTvQueue}
@@ -2615,49 +2618,58 @@ export default function App() {
 
         {/* TAB 1: HOME MENU (Hero + Swimlanes OR Endless Category Grid OR Movie Sagas Tree) */}
         {activeTab === 'explore' && activeSagasView.open && (
-          <SagasHubView
-            sagas={allSagas}
-            initialSagaId={activeSagasView.initialSagaId}
-            watchProgress={account.watchProgress}
-            isKidsMode={Boolean(activeProfile?.isKidsMode)}
-            onBack={() => setActiveSagasView({ open: false, initialSagaId: null })}
-            onSelectMedia={handleSelectLiveMedia}
-            onPlayMedia={(item, season, episode) => {
-              setCatalog(prev =>
-                prev.some(i => i.imdbId === item.imdbId) ? prev : [item, ...prev]
-              );
-              setActivePlayerItem({ item, season, episode });
-            }}
-            onOpenQuickActions={handleQuickActionsLiveMedia}
-            onAddCustomSaga={handleAddCustomSaga}
-            onRemoveCustomSaga={handleRemoveCustomSaga}
-          />
+          <div data-tv-subview="true">
+            <SagasHubView
+              sagas={allSagas}
+              initialSagaId={activeSagasView.initialSagaId}
+              watchProgress={account.watchProgress}
+              isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              onBack={() => setActiveSagasView({ open: false, initialSagaId: null })}
+              onSelectMedia={handleSelectLiveMedia}
+              onPlayMedia={(item, season, episode) => {
+                setCatalog(prev =>
+                  prev.some(i => i.imdbId === item.imdbId) ? prev : [item, ...prev]
+                );
+                setActivePlayerItem({ item, season, episode });
+              }}
+              onOpenQuickActions={handleQuickActionsLiveMedia}
+              onAddCustomSaga={handleAddCustomSaga}
+              onRemoveCustomSaga={handleRemoveCustomSaga}
+            />
+          </div>
         )}
 
         {activeTab === 'explore' && !activeSagasView.open && activeHomeCategory && (
-          <CategoryCatalogView
-            title={
-              selectedServiceFilter === 'all'
-                ? activeHomeCategory.title
-                : `${activeHomeCategory.title} · ${selectedServiceFilter}`
-            }
-            subtitle={activeHomeCategory.subtitle}
-            category={activeHomeCategory.category}
-            platform={selectedServiceFilter}
-            fallbackItems={activeHomeCategory.fallbackItems}
-            isKidsMode={Boolean(activeProfile?.isKidsMode)}
-            onBack={() => setActiveHomeCategory(null)}
-            onSelectPlatform={nextPlatform => setSelectedServiceFilter(nextPlatform)}
-            onSelectMedia={handleSelectLiveMedia}
-            onOpenQuickActions={handleQuickActionsLiveMedia}
-            onOpenImdbSearch={() => setIsImdbModalOpen(true)}
-          />
+          <div data-tv-subview="true">
+            <CategoryCatalogView
+              title={
+                selectedServiceFilter === 'all'
+                  ? activeHomeCategory.title
+                  : `${activeHomeCategory.title} · ${selectedServiceFilter}`
+              }
+              subtitle={activeHomeCategory.subtitle}
+              category={activeHomeCategory.category}
+              platform={selectedServiceFilter}
+              fallbackItems={activeHomeCategory.fallbackItems}
+              isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              onBack={() => setActiveHomeCategory(null)}
+              onSelectPlatform={nextPlatform => setSelectedServiceFilter(nextPlatform)}
+              onSelectMedia={handleSelectLiveMedia}
+              onOpenQuickActions={handleQuickActionsLiveMedia}
+              onOpenImdbSearch={() => setIsImdbModalOpen(true)}
+            />
+          </div>
         )}
 
         {activeTab === 'explore' && !activeSagasView.open && !activeHomeCategory && (
-          <div className="flex flex-col gap-9">
-            {/* FULL-BLEED CINEMATIC HERO CAROUSEL (Matches Screenshot 2 "THE ODYSSEY") */}
-            <section className="relative w-full h-[430px] sm:h-[520px] rounded-3xl overflow-hidden border border-white/10 bg-[#0D1017] shadow-2xl select-none">
+          <div className={isTvMode ? 'flex flex-col gap-7' : 'flex flex-col gap-9'}>
+            {/* FULL-BLEED CINEMATIC HERO CAROUSEL */}
+            <section
+              data-tv-row-section="true"
+              className={`relative w-full rounded-3xl overflow-hidden border border-white/10 bg-[#0D1017] shadow-2xl select-none ${
+                isTvMode ? 'h-[320px]' : 'h-[430px] sm:h-[520px]'
+              }`}
+            >
               {/* Hero Background Image */}
               <img
                 key={currentHeroItem.imdbId}
@@ -2679,36 +2691,45 @@ export default function App() {
               <div className="absolute inset-0 bg-gradient-to-t from-[#07080C] via-[#07080C]/55 to-black/30 pointer-events-none" />
               <div className="absolute inset-0 bg-gradient-to-r from-[#07080C]/60 via-transparent to-[#07080C]/60 pointer-events-none" />
 
-              {/* Left / Right Carousel Arrow Triggers */}
-              <button
-                type="button"
-                onClick={() =>
-                  setHeroIndex(
-                    prev => (prev - 1 + heroItems.length) % Math.max(1, heroItems.length)
-                  )
-                }
-                aria-label="Anterior destacado"
-                className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setHeroIndex(prev => (prev + 1) % Math.max(1, heroItems.length))
-                }
-                aria-label="Siguiente destacado"
-                className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
+              {/* Left / Right Carousel Arrow Triggers (Hidden on Fire TV so D-pad stays clean) */}
+              {!isTvMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHeroIndex(
+                        prev => (prev - 1 + heroItems.length) % Math.max(1, heroItems.length)
+                      )
+                    }
+                    aria-label="Anterior destacado"
+                    className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHeroIndex(prev => (prev + 1) % Math.max(1, heroItems.length))
+                    }
+                    aria-label="Siguiente destacado"
+                    className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center backdrop-blur-sm transition-colors"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </>
+              )}
 
-              {/* Centered Bottom Hero Info Stack (Exact match to Flix Vision Screenshot 2) */}
+              {/* Centered Bottom Hero Info Stack */}
               <div className="absolute bottom-6 left-4 right-4 z-10 flex flex-col items-center text-center gap-3.5 max-w-2xl mx-auto">
                 <h1
                   onClick={() => setSelectedDetailItem(currentHeroItem)}
                   className="font-display font-bold text-white uppercase tracking-wider drop-shadow-lg cursor-pointer hover:text-amber-200 transition-colors"
-                  style={{ fontSize: 'clamp(1.85rem, 4vw, 3.25rem)', lineHeight: 1.08 }}
+                  style={{
+                    fontSize: isTvMode
+                      ? 'clamp(1.6rem, 3.2vw, 2.5rem)'
+                      : 'clamp(1.85rem, 4vw, 3.25rem)',
+                    lineHeight: 1.08
+                  }}
                 >
                   {currentHeroItem.title}
                 </h1>
@@ -2731,9 +2752,13 @@ export default function App() {
                 </div>
 
                 {/* Primary Rounded White "Watch" CTA + Secondary "IMDb Info & Reviews" CTA */}
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <div
+                  data-tv-row-group="true"
+                  className="flex flex-wrap items-center justify-center gap-3 pt-1"
+                >
                   <button
                     type="button"
+                    data-tv-autofocus={isTvMode ? 'true' : undefined}
                     onClick={() => setActivePlayerItem({ item: currentHeroItem })}
                     className="min-h-[48px] px-8 py-3 rounded-full bg-white hover:bg-slate-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2.5 shadow-xl transition-transform active:scale-95 whitespace-nowrap shrink-0"
                   >
@@ -2751,31 +2776,33 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Carousel Pagination Dots (• • • • ▬ • •) */}
-                <div className="flex items-center justify-center gap-2 pt-2">
-                  {heroItems.map((hItem, idx) => {
-                    const isActive = idx === heroIndex;
-                    return (
-                      <button
-                        key={hItem.imdbId}
-                        type="button"
-                        onClick={() => setHeroIndex(idx)}
-                        aria-label={`Mostrar ${hItem.title}`}
-                        className={`h-2.5 rounded-full transition-all ${
-                          isActive
-                            ? 'w-7 bg-white'
-                            : 'w-2.5 bg-white/35 hover:bg-white/60'
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
+                {/* Carousel Pagination Dots (Hidden on Fire TV so D-pad doesn't stop on tiny dots) */}
+                {!isTvMode && (
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    {heroItems.map((hItem, idx) => {
+                      const isActive = idx === heroIndex;
+                      return (
+                        <button
+                          key={hItem.imdbId}
+                          type="button"
+                          onClick={() => setHeroIndex(idx)}
+                          aria-label={`Mostrar ${hItem.title}`}
+                          className={`h-2.5 rounded-full transition-all ${
+                            isActive
+                              ? 'w-7 bg-white'
+                              : 'w-2.5 bg-white/35 hover:bg-white/60'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
 
             {/* ROW 1: CONTINUE WATCHING (Horizontal Landscape Cards like Screenshot 1 & 2) */}
             {watchProgressList.length > 0 && (
-              <section className="flex flex-col gap-3.5">
+              <section data-tv-row-section="true" className="flex flex-col gap-3">
                 <div className="flex items-center justify-between px-1">
                   <h2 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
                     {t.home.continueWatching}
@@ -2787,7 +2814,12 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="flex items-start gap-4 overflow-x-auto pb-2 scrollbar-none">
+                <div
+                  data-tv-row-group="true"
+                  className={`flex items-start gap-4 overflow-x-auto scrollbar-none ${
+                    isTvMode ? 'py-3 px-2' : 'pb-2'
+                  }`}
+                >
                   {watchProgressList.map(entry => {
                     const catalogMatch = catalog.find(i => i.imdbId === entry.imdbId) || {
                       imdbId: entry.imdbId,
@@ -2917,12 +2949,12 @@ export default function App() {
             )}
 
             {/* ROW 2: POPULAR SERVICES (White Brand Cards like Screenshot 1) */}
-            <section className="flex flex-col gap-3.5">
+            <section data-tv-row-section="true" className="flex flex-col gap-3">
               <div className="flex items-center justify-between px-1">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
                   Plataformas Populares
                 </h2>
-                {selectedServiceFilter !== 'all' && (
+                {!isTvMode && selectedServiceFilter !== 'all' && (
                   <button
                     type="button"
                     onClick={() => setSelectedServiceFilter('all')}
@@ -2933,7 +2965,12 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-3.5 sm:gap-4 overflow-x-auto pb-2 scrollbar-none">
+              <div
+                data-tv-row-group="true"
+                className={`flex items-center gap-3.5 sm:gap-4 overflow-x-auto scrollbar-none ${
+                  isTvMode ? 'py-3 px-2' : 'pb-2'
+                }`}
+              >
                 {POPULAR_STREAMING_SERVICES.map(service => {
                   const isSelected = selectedServiceFilter === service.id;
                   return (
@@ -2966,22 +3003,26 @@ export default function App() {
 
             {/* Active Platform Context Indicator */}
             {selectedServiceFilter !== 'all' && (
-              <div className="bg-[#11141F] border border-amber-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div
+                data-tv-row-section="true"
+                className="bg-[#11141F] border border-amber-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+              >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Tv className="w-4 h-4 text-amber-400 shrink-0" />
                   <p className="text-xs sm:text-sm text-slate-200">
                     Explorando el catálogo ampliado de{' '}
-                    <span className="font-bold text-amber-300">{selectedServiceFilter}</span> ·
-                    desliza cualquier fila hasta el final para cargar más títulos.
+                    <span className="font-bold text-amber-300">{selectedServiceFilter}</span>
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedServiceFilter('all')}
-                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 whitespace-nowrap"
-                >
-                  Ver todo el catálogo
-                </button>
+                <div data-tv-row-group="true">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedServiceFilter('all')}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-amber-300 whitespace-nowrap"
+                  >
+                    Ver todo el catálogo
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3003,6 +3044,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={trendingMoviesRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3033,6 +3075,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={trendingSeriesRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3059,6 +3102,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={trendingMoviesRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3085,6 +3129,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={trendingSeriesRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3111,6 +3156,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={topImdbRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3134,6 +3180,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={animeRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3157,6 +3204,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={actionMoviesRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3180,6 +3228,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={sciFiRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3203,6 +3252,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={comedyRomanceRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3226,6 +3276,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={horrorThrillerRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3249,6 +3300,7 @@ export default function App() {
               platform={selectedServiceFilter}
               fallbackItems={documentaryRow}
               isKidsMode={Boolean(activeProfile?.isKidsMode)}
+              isTvMode={isTvMode}
               onSelectMedia={handleSelectLiveMedia}
               onOpenQuickActions={handleQuickActionsLiveMedia}
               onSeeAll={() =>
@@ -3263,7 +3315,7 @@ export default function App() {
 
             {/* ROW 14 (LAST): MOVIE SAGAS & FRANCHISES BY IMDB RANKING */}
             {selectedServiceFilter === 'all' && (
-              <section className="flex flex-col gap-3.5">
+              <section data-tv-row-section="true" className="flex flex-col gap-3">
                 <div className="flex items-end justify-between gap-3 px-1">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -3279,17 +3331,24 @@ export default function App() {
                       Las franquicias mejor valoradas en IMDb primero, desplegables en sus subniveles y trilogías en orden.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openSagasSection(null)}
-                    className="h-8 px-2.5 sm:px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <span className="hidden sm:inline">Ver todas</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
+                  {!isTvMode && (
+                    <button
+                      type="button"
+                      onClick={() => openSagasSection(null)}
+                      className="h-8 px-2.5 sm:px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span className="hidden sm:inline">Ver todas</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex items-stretch gap-3.5 sm:gap-4 overflow-x-auto pb-2 pt-0.5 scrollbar-none scroll-smooth">
+                <div
+                  data-tv-row-group="true"
+                  className={`flex items-stretch gap-3.5 sm:gap-4 overflow-x-auto scrollbar-none scroll-smooth ${
+                    isTvMode ? 'py-3 px-2' : 'pb-2 pt-0.5'
+                  }`}
+                >
                   {allSagas.filter(saga =>
                     activeProfile?.isKidsMode ? isItemAllowedInKidsMode(saga.genres) : true
                   ).map((saga, idx) => {
@@ -3332,45 +3391,62 @@ export default function App() {
                       </button>
                     );
                   })}
+
+                  {isTvMode && (
+                    <button
+                      type="button"
+                      onClick={() => openSagasSection(null)}
+                      className="w-[180px] shrink-0 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border-2 border-dashed border-amber-500/45 p-4 flex flex-col items-center justify-center gap-2 text-center shadow-lg transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                    >
+                      <div className="w-10 h-10 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center">
+                        <ChevronRight className="w-5 h-5" />
+                      </div>
+                      <span className="font-display text-sm font-bold text-amber-300">
+                        Ver todas las sagas
+                      </span>
+                    </button>
+                  )}
                 </div>
               </section>
             )}
 
-            {/* Direct IMDb Link Launcher Bar at the bottom of Home */}
-            <section className="bg-[#11141E] border border-slate-800/90 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-                  <Link2 className="w-5 h-5" />
+            {/* Direct IMDb Link Launcher Bar at the bottom of Home (Mobile & Desktop only; Fire TV has Buscar IMDb in Left Rail) */}
+            {!isTvMode && (
+              <section className="bg-[#11141E] border border-slate-800/90 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                    <Link2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-slate-100">
+                      {t.home.imdbBarTitle} ({activeDomain})
+                    </h2>
+                    <p className="text-xs text-slate-400">{t.home.imdbBarSubtitle}</p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="font-display text-sm font-bold text-slate-100">
-                    {t.home.imdbBarTitle} ({activeDomain})
-                  </h2>
-                  <p className="text-xs text-slate-400">{t.home.imdbBarSubtitle}</p>
-                </div>
-              </div>
 
-              <form
-                onSubmit={handleQuickImdbBarSubmit}
-                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl"
-              >
-                <input
-                  type="text"
-                  value={quickImdbInput}
-                  onChange={e => setQuickImdbInput(e.target.value)}
-                  placeholder={t.home.imdbBarPlaceholder}
-                  className="flex-1 min-h-[44px] px-4 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
-                />
-                <button
-                  type="submit"
-                  disabled={isQuickResolving}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                <form
+                  onSubmit={handleQuickImdbBarSubmit}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 max-w-xl"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>{isQuickResolving ? t.home.loading : t.home.imdbBarButton}</span>
-                </button>
-              </form>
-            </section>
+                  <input
+                    type="text"
+                    value={quickImdbInput}
+                    onChange={e => setQuickImdbInput(e.target.value)}
+                    placeholder={t.home.imdbBarPlaceholder}
+                    className="flex-1 min-h-[44px] px-4 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isQuickResolving}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>{isQuickResolving ? t.home.loading : t.home.imdbBarButton}</span>
+                  </button>
+                </form>
+              </section>
+            )}
           </div>
         )}
 

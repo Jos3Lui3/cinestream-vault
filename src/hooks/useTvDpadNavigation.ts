@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 interface UseTvDpadNavigationOptions {
   enabled?: boolean;
@@ -23,6 +23,10 @@ function isTypingElement(el: Element | null): boolean {
   return false;
 }
 
+function isTvModeActive(): boolean {
+  return Boolean(document.querySelector('[data-tv-mode="true"]'));
+}
+
 function getActiveScopeRoot(): HTMLElement {
   const dialogs = Array.from(
     document.querySelectorAll<HTMLElement>('[role="dialog"], [data-tv-modal="true"]')
@@ -36,20 +40,23 @@ function getActiveScopeRoot(): HTMLElement {
   return document.body;
 }
 
+function isElementFocusableVisible(el: HTMLElement): boolean {
+  if (el.tagName === 'IFRAME') return false;
+  if (el.closest('[data-tv-skip-focus="true"]')) return false;
+  if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 4 || rect.height < 4) return false;
+  const style = getComputedStyle(el);
+  if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') {
+    return false;
+  }
+  return true;
+}
+
 function getVisibleFocusables(root: HTMLElement): HTMLElement[] {
-  const nodes = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-  return nodes.filter(el => {
-    if (el.tagName === 'IFRAME') return false;
-    if (el.closest('[data-tv-skip-focus="true"]')) return false;
-    if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) return false;
-    const style = getComputedStyle(el);
-    if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') {
-      return false;
-    }
-    return true;
-  });
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    isElementFocusableVisible
+  );
 }
 
 function findSpatialNext(
@@ -93,7 +100,6 @@ function findSpatialNext(
       secondary = Math.abs(dx);
     }
 
-    // Strongly prefer elements aligned on the same row/column axis
     const score = primary + secondary * 2.5;
     if (score < bestScore) {
       bestScore = score;
@@ -104,30 +110,112 @@ function findSpatialNext(
   return best;
 }
 
-function focusElementSmooth(el: HTMLElement): void {
-  el.focus({ preventScroll: false });
+function focusElementCentered(el: HTMLElement, centerRowVertically: boolean): void {
+  el.focus({ preventScroll: true });
+
+  const rowSection = centerRowVertically
+    ? el.closest<HTMLElement>('[data-tv-row-section="true"], [data-tv-row-group="true"]')
+    : null;
+
   try {
-    el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    if (rowSection && !el.closest('[data-tv-rail="true"]')) {
+      rowSection.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    } else {
+      el.scrollIntoView({
+        block: centerRowVertically ? 'center' : 'nearest',
+        inline: 'center',
+        behavior: 'smooth'
+      });
+    }
   } catch {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    el.scrollIntoView({ block: 'center', inline: 'center' });
   }
 }
 
+function focusActiveRailButton(): boolean {
+  const railEl = document.querySelector<HTMLElement>('[data-tv-rail="true"]');
+  if (!railEl) return false;
+  const activeRailBtn =
+    railEl.querySelector<HTMLElement>('[data-tv-rail-active="true"]') ||
+    railEl.querySelector<HTMLElement>('button:not([disabled])');
+  if (!activeRailBtn) return false;
+  focusElementCentered(activeRailBtn, false);
+  return true;
+}
+
 /**
- * Global Fire Stick / Android TV / Keyboard D-Pad spatial navigation across all tabs, rail & modals.
- * Respects text inputs, handles Netflix-style Left Rail <-> Content Row transitions,
- * and listens to native Fire TV Back & Menu remote events.
+ * Global Fire Stick / Android TV / Keyboard D-Pad navigation engine:
+ * - Strict row-by-row transitions on [data-tv-row-group="true"] (no erratic jumping or clipped titles)
+ * - Instant Back-to-Menu: pressing Back inside a section jumps immediately to the Left Navigation Rail
+ * - Restores focus cleanly when modals close
  */
 export function useTvDpadNavigation({
   enabled = true,
   onBack,
   onMenu
 }: UseTvDpadNavigationOptions): void {
+  const lastContentFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!enabled) return;
 
+    const rememberFocus = (el: HTMLElement) => {
+      if (
+        !el.closest('[data-tv-rail="true"]') &&
+        !el.closest('[role="dialog"]') &&
+        !el.closest('[data-tv-modal="true"]')
+      ) {
+        lastContentFocusRef.current = el;
+      }
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target !== document.body) {
+        rememberFocus(target);
+      }
+    };
+
+    const performBack = (): boolean => {
+      const scopeRoot = getActiveScopeRoot();
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isModalOpen = scopeRoot !== document.body;
+
+      // 1. If a modal/player/sheet is open, close it via onBack and restore focus to the last content card
+      if (isModalOpen) {
+        const closed = Boolean(onBack && onBack());
+        if (closed) {
+          requestAnimationFrame(() => {
+            const prev = lastContentFocusRef.current;
+            if (prev && document.body.contains(prev) && isElementFocusableVisible(prev)) {
+              focusElementCentered(prev, true);
+            }
+          });
+        }
+        return closed;
+      }
+
+      // 2. If inside a sub-view (Category "Ver todo" or Sagas), let Back return to Home first
+      const hasSubView = Boolean(document.querySelector('[data-tv-subview="true"]'));
+      if (hasSubView) {
+        return Boolean(onBack && onBack());
+      }
+
+      // 3. Netflix / Prime Video pattern on Fire TV:
+      //    If browsing inside Content, pressing Back ONCE jumps straight to the Left Menu Rail!
+      if (isTvModeActive() && (!activeEl || !activeEl.closest('[data-tv-rail="true"]'))) {
+        if (focusActiveRailButton()) {
+          return true;
+        }
+      }
+
+      // 4. Already in the Left Menu Rail (or mobile/web): delegate to onBack (returns to Inicio or exits)
+      return Boolean(onBack && onBack());
+    };
+
     const handleNativeBack = () => {
-      if (onBack && onBack()) {
+      if (performBack()) {
         (window as Window & { __cinestreamBackHandled?: boolean }).__cinestreamBackHandled = true;
       }
     };
@@ -142,7 +230,6 @@ export function useTvDpadNavigation({
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeEl = document.activeElement as HTMLElement | null;
 
-      // Fire Stick Remote Back / Escape / Backspace outside inputs
       if (
         e.key === 'Escape' ||
         e.key === 'Backspace' ||
@@ -150,7 +237,7 @@ export function useTvDpadNavigation({
         e.key === 'GoBack'
       ) {
         if (isTypingElement(activeEl) && e.key === 'Backspace') return;
-        if (onBack && onBack()) {
+        if (performBack()) {
           e.preventDefault();
           (window as Window & { __cinestreamBackHandled?: boolean }).__cinestreamBackHandled = true;
         }
@@ -166,20 +253,15 @@ export function useTvDpadNavigation({
         return;
       }
 
-      // Let inputs/textareas/selects keep native arrow behavior
       if (isTypingElement(activeEl)) return;
-
-      // Let AnimeHubView's dedicated row/col TV grid handle itself when focused inside it
       if (activeEl?.closest('[data-tv-row][data-tv-col]')) return;
-
-      // Let lightbox viewers handle left/right photo switching
       if (activeEl?.closest('[data-lightbox-active="true"]')) return;
 
       const scopeRoot = getActiveScopeRoot();
       const focusables = getVisibleFocusables(scopeRoot);
       if (focusables.length === 0) return;
 
-      // If focus is lost, on body, or trapped on an iframe, focus the preferred primary target
+      // Recover focus if lost, on body, or trapped on an iframe
       if (
         !activeEl ||
         !scopeRoot.contains(activeEl) ||
@@ -191,38 +273,116 @@ export function useTvDpadNavigation({
           focusables.find(el => el.dataset.tvAutofocus === 'true') ||
           focusables.find(el => !el.closest('[data-tv-rail="true"]')) ||
           focusables[0];
-        focusElementSmooth(preferred);
+        focusElementCentered(preferred, true);
         return;
       }
 
       const isInRail = Boolean(activeEl.closest('[data-tv-rail="true"]'));
 
-      // Netflix-style Rail -> Content transition on ArrowRight
+      // Rail -> Content on ArrowRight (returns to remembered item or first content item)
       if (isInRail && e.key === 'ArrowRight') {
         const contentItems = focusables.filter(el => !el.closest('[data-tv-rail="true"]'));
         if (contentItems.length > 0) {
           e.preventDefault();
+          const remembered = lastContentFocusRef.current;
           const preferred =
+            (remembered && contentItems.includes(remembered) ? remembered : null) ||
             contentItems.find(el => el.dataset.tvAutofocus === 'true') ||
-            findSpatialNext(activeEl, contentItems, 'ArrowRight') ||
             contentItems[0];
-          focusElementSmooth(preferred);
+          focusElementCentered(preferred, true);
           return;
         }
       }
 
-      // Stay vertically inside Rail on ArrowUp/ArrowDown
+      // Vertical navigation strictly inside Left Rail
       if (isInRail && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         const railItems = focusables.filter(el => Boolean(el.closest('[data-tv-rail="true"]')));
-        const nextRail = findSpatialNext(activeEl, railItems, e.key);
-        if (nextRail) {
+        const curIdx = railItems.indexOf(activeEl);
+        const nextIdx = e.key === 'ArrowDown' ? curIdx + 1 : curIdx - 1;
+        if (nextIdx >= 0 && nextIdx < railItems.length) {
           e.preventDefault();
-          focusElementSmooth(nextRail);
+          focusElementCentered(railItems[nextIdx], false);
         }
         return;
       }
 
-      // Inside Content: try moving within Content first so horizontal rows feel crisp
+      // STRICT ROW-GROUP NAVIGATION (Netflix / Prime Video feel)
+      const currentRowGroup = activeEl.closest<HTMLElement>('[data-tv-row-group="true"]');
+      if (currentRowGroup) {
+        const rowItems = getVisibleFocusables(currentRowGroup);
+        const curIdx = rowItems.indexOf(activeEl);
+
+        if (e.key === 'ArrowRight') {
+          if (curIdx >= 0 && curIdx + 1 < rowItems.length) {
+            e.preventDefault();
+            focusElementCentered(rowItems[curIdx + 1], false);
+          }
+          return;
+        }
+
+        if (e.key === 'ArrowLeft') {
+          if (curIdx > 0) {
+            e.preventDefault();
+            focusElementCentered(rowItems[curIdx - 1], false);
+            return;
+          }
+          // At card #1 of a row -> jump cleanly into Left Menu Rail
+          if (scopeRoot === document.body && focusActiveRailButton()) {
+            e.preventDefault();
+          }
+          return;
+        }
+
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const allRowGroups = Array.from(
+            scopeRoot.querySelectorAll<HTMLElement>('[data-tv-row-group="true"]')
+          ).filter(group => {
+            if (group.closest('[data-tv-rail="true"]')) return false;
+            return getVisibleFocusables(group).length > 0;
+          });
+
+          const groupIdx = allRowGroups.indexOf(currentRowGroup);
+          const targetGroupIdx = e.key === 'ArrowDown' ? groupIdx + 1 : groupIdx - 1;
+
+          if (targetGroupIdx >= 0 && targetGroupIdx < allRowGroups.length) {
+            const targetGroup = allRowGroups[targetGroupIdx];
+            const targetItems = getVisibleFocusables(targetGroup);
+            if (targetItems.length > 0) {
+              // Pick the card in the target row closest horizontally to current card (preferring visible cards)
+              const curRect = activeEl.getBoundingClientRect();
+              const curCx = curRect.left + curRect.width / 2;
+              const viewportLeft = 200;
+              const viewportRight = window.innerWidth - 20;
+
+              const visibleInTarget = targetItems.filter(item => {
+                const r = item.getBoundingClientRect();
+                return r.right > viewportLeft && r.left < viewportRight;
+              });
+              const pool = visibleInTarget.length > 0 ? visibleInTarget : targetItems;
+
+              let closest = pool[0];
+              let minDx = Number.POSITIVE_INFINITY;
+              for (const item of pool) {
+                const r = item.getBoundingClientRect();
+                const dist = Math.abs(r.left + r.width / 2 - curCx);
+                if (dist < minDx) {
+                  minDx = dist;
+                  closest = item;
+                }
+              }
+
+              e.preventDefault();
+              focusElementCentered(closest, true);
+              return;
+            }
+          }
+          // Already at top/bottom row group: stay cleanly inside row instead of jumping randomly
+          e.preventDefault();
+          return;
+        }
+      }
+
+      // Fallback spatial navigation for grids/dialogs without row groups
       const contentCandidates =
         scopeRoot === document.body
           ? focusables.filter(el => !el.closest('[data-tv-rail="true"]'))
@@ -231,37 +391,24 @@ export function useTvDpadNavigation({
       const nextInContent = findSpatialNext(activeEl, contentCandidates, e.key);
       if (nextInContent) {
         e.preventDefault();
-        focusElementSmooth(nextInContent);
+        focusElementCentered(nextInContent, e.key === 'ArrowUp' || e.key === 'ArrowDown');
         return;
       }
 
-      // Netflix-style Content Left Edge -> Jump smoothly back to Active Rail Item on ArrowLeft
+      // Left edge in grid views -> jump cleanly to Left Menu Rail
       if (!isInRail && e.key === 'ArrowLeft' && scopeRoot === document.body) {
-        const railEl = document.querySelector<HTMLElement>('[data-tv-rail="true"]');
-        if (railEl) {
-          const activeRailBtn =
-            railEl.querySelector<HTMLElement>('[data-tv-rail-active="true"]') ||
-            railEl.querySelector<HTMLElement>('button:not([disabled])');
-          if (activeRailBtn) {
-            e.preventDefault();
-            focusElementSmooth(activeRailBtn);
-            return;
-          }
+        if (focusActiveRailButton()) {
+          e.preventDefault();
         }
-      }
-
-      // Fallback spatial check across all focusables in scope
-      const fallbackNext = findSpatialNext(activeEl, focusables, e.key);
-      if (fallbackNext) {
-        e.preventDefault();
-        focusElementSmooth(fallbackNext);
       }
     };
 
+    document.addEventListener('focusin', handleFocusIn);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('cinestream:tv-back', handleNativeBack);
     window.addEventListener('cinestream:tv-menu-key', handleNativeMenu);
     return () => {
+      document.removeEventListener('focusin', handleFocusIn);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('cinestream:tv-back', handleNativeBack);
       window.removeEventListener('cinestream:tv-menu-key', handleNativeMenu);

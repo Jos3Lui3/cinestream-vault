@@ -29,6 +29,7 @@ interface PaginatedSwimlaneRowProps {
   platform: StreamingPlatformId;
   fallbackItems: MediaItem[];
   isKidsMode?: boolean;
+  isTvMode?: boolean;
   pageSize?: number;
   onSelectMedia: (item: MediaItem) => void;
   onOpenQuickActions: (item: MediaItem) => void;
@@ -52,6 +53,7 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
   platform,
   fallbackItems,
   isKidsMode = false,
+  isTvMode = false,
   pageSize = 20,
   onSelectMedia,
   onOpenQuickActions,
@@ -214,20 +216,21 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
   };
 
   const visibleItems = filterForKids(items);
+  const displayedItems = isTvMode ? visibleItems.slice(0, 12) : visibleItems;
 
   if (!isInitialLoading && visibleItems.length === 0) {
     return null;
   }
 
   return (
-    <section className="flex flex-col gap-3.5">
+    <section data-tv-row-section="true" className="flex flex-col gap-3">
       <div className="flex items-end justify-between gap-3 px-1">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
               {title}
             </h2>
-            {badgeLabel && (
+            {badgeLabel && !isTvMode && (
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono uppercase tracking-wider font-semibold ${BADGE_CLASSES[badgeTone]}`}
               >
@@ -239,45 +242,49 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
                 <span>{badgeLabel}</span>
               </span>
             )}
-            {!isInitialLoading && visibleItems.length > 0 && (
+            {!isInitialLoading && visibleItems.length > 0 && !isTvMode && (
               <span className="text-[11px] font-mono tabular-nums text-slate-400">
                 ({visibleItems.length}
                 {hasMore ? '+' : ''})
               </span>
             )}
           </div>
-          {subtitle && <p className="text-xs text-slate-400 mt-0.5 truncate">{subtitle}</p>}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => scrollRowBy('left')}
-            aria-label={`Desplazar ${title} a la izquierda`}
-            className="hidden sm:flex w-8 h-8 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 items-center justify-center transition-colors"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollRowBy('right')}
-            aria-label={`Desplazar ${title} a la derecha`}
-            className="hidden sm:flex w-8 h-8 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 items-center justify-center transition-colors"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-          {onSeeAll && (
-            <button
-              type="button"
-              onClick={onSeeAll}
-              aria-label={`Ver todo en ${title}`}
-              className="h-8 px-2.5 sm:px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-            >
-              <span className="hidden sm:inline">Ver todo</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
+          {subtitle && !isTvMode && (
+            <p className="text-xs text-slate-400 mt-0.5 truncate">{subtitle}</p>
           )}
         </div>
+
+        {!isTvMode && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => scrollRowBy('left')}
+              aria-label={`Desplazar ${title} a la izquierda`}
+              className="hidden sm:flex w-8 h-8 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 items-center justify-center transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollRowBy('right')}
+              aria-label={`Desplazar ${title} a la derecha`}
+              className="hidden sm:flex w-8 h-8 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 items-center justify-center transition-colors"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            {onSeeAll && (
+              <button
+                type="button"
+                onClick={onSeeAll}
+                aria-label={`Ver todo en ${title}`}
+                className="h-8 px-2.5 sm:px-3 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span className="hidden sm:inline">Ver todo</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {isInitialLoading ? (
@@ -296,16 +303,21 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
       ) : (
         <div
           ref={scrollerRef}
-          className="flex items-start gap-3.5 sm:gap-4 overflow-x-auto pb-2 pt-0.5 scrollbar-none scroll-smooth"
+          data-tv-row-group="true"
+          className={`flex items-start gap-4 overflow-x-auto scrollbar-none scroll-smooth ${
+            isTvMode ? 'py-3 px-2' : 'pb-2 pt-0.5 gap-3.5 sm:gap-4'
+          }`}
         >
-          {visibleItems.map(item => (
+          {displayedItems.map(item => (
             <LongPressCard
               key={`${category}-${platform}-${item.imdbId}`}
               tvImdbId={item.imdbId}
               ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
               onClick={() => onSelectMedia(item)}
               onLongPress={() => onOpenQuickActions(item)}
-              className="group w-[136px] sm:w-[168px] shrink-0 text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+              className={`group shrink-0 text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+                isTvMode ? 'w-[158px] p-1' : 'w-[136px] sm:w-[168px]'
+              }`}
             >
               <div className="w-full rounded-2xl overflow-hidden border border-white/10 group-hover:border-amber-400/70 shadow-lg transition-all">
                 <MediaPoster
@@ -318,7 +330,7 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
               <p className="font-sans text-xs sm:text-sm font-medium text-slate-100 truncate w-full mt-2 group-hover:text-amber-300 transition-colors">
                 {item.title}
               </p>
-              <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums mt-0.5">
+              <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums mt-0.5 pb-1">
                 <span>{item.year.slice(0, 4)}</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
@@ -326,15 +338,33 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
             </LongPressCard>
           ))}
 
-          {/* Auto-load Sentinel & Fire Stick D-Pad "Cargar más" Tile */}
-          {hasMore && (
+          {/* In Fire TV Mode, put a big reachable "Ver todo" card right inside the row! */}
+          {isTvMode && onSeeAll && (
+            <div className="shrink-0 flex flex-col p-1">
+              <button
+                type="button"
+                onClick={onSeeAll}
+                aria-label={`Ver todo en ${title}`}
+                className="tv-focus-card w-[158px] aspect-[2/3] rounded-2xl bg-[#11141E] border border-amber-500/45 flex flex-col items-center justify-center gap-3 p-4 text-center transition-all"
+              >
+                <span className="w-12 h-12 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-400 flex items-center justify-center">
+                  <ChevronRight className="w-6 h-6" />
+                </span>
+                <span className="font-display text-sm font-bold text-white">Ver todo</span>
+                <span className="text-xs text-slate-400 leading-snug">Abrir catálogo completo</span>
+              </button>
+            </div>
+          )}
+
+          {/* Auto-load Sentinel & Mobile/Web "Cargar más" Tile */}
+          {!isTvMode && hasMore && (
             <div ref={sentinelRef} className="shrink-0 flex flex-col">
               <button
                 type="button"
                 onClick={() => void loadMore()}
                 disabled={isLoadingMore}
                 aria-label={`Cargar más títulos en ${title}`}
-                className="w-[136px] sm:w-[168px] aspect-[2/3] rounded-2xl bg-[#11141F] hover:bg-[#171B2A] border border-dashed border-amber-500/45 hover:border-amber-400 flex flex-col items-center justify-center gap-2.5 p-4 text-center transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                className="w-[136px] sm:w-[168px] aspect-[2/3] rounded-2xl bg-[#11141E] hover:bg-[#171B2A] border border-dashed border-amber-500/45 hover:border-amber-400 flex flex-col items-center justify-center gap-2.5 p-4 text-center transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
               >
                 {isLoadingMore ? (
                   <>
