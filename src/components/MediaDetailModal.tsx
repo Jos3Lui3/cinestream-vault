@@ -382,6 +382,17 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     ? hydratedItem.backdropUrl || hydratedItem.posterUrl
     : hydratedItem.posterUrl;
 
+  useEffect(() => {
+    if (!document.querySelector('[data-tv-mode="true"]')) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const target =
+        modalScrollRef.current?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
+        modalScrollRef.current?.querySelector<HTMLElement>('button:not([disabled])');
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [item.imdbId]);
+
   return (
     <div
       ref={modalScrollRef}
@@ -413,6 +424,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            data-tv-autofocus="true"
             onClick={() =>
               onPlayMedia(
                 hydratedItem,

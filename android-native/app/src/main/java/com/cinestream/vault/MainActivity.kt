@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
@@ -42,7 +43,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -72,57 +80,93 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "cinestream_native_prefs"
         private const val KEY_SERVER_URL = "server_url"
 
-        // Native network-level Anti-Ad, Fake-VPN & Popup Blocker list (blocks across ALL nested iframes)
-        private val BLOCKED_AD_HOSTS = listOf(
+        // Live-updated OISD Small (63,000+ ad/popunder/fake-CAPTCHA/malware domains) + Peter Lowe adserver list
+        private const val OISD_CACHE_FILE = "oisd_small_blocklist.txt"
+        private const val OISD_REFRESH_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private val LIVE_BLOCKLIST_URLS = listOf(
+            "https://small.oisd.nl/domainswild2",
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext"
+        )
+
+        private val dynamicBlockedHosts: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private val blocklistExecutor = Executors.newSingleThreadExecutor()
+
+        // Built-in instant-start Anti-Ad, Fake-CAPTCHA QR, Fake-VPN & Popunder Blocker (active on ms 0 before network sync)
+        private val BUILTIN_BLOCKED_AD_HOSTS = listOf(
             "popads.net",
             "popcash.net",
             "popmyads.com",
+            "popunder.net",
+            "popunderjs.com",
             "adsterra.com",
             "highperformanceformat.com",
             "highrevenuegate.com",
             "effectivegatecpm.com",
             "profitablegatecpm.com",
+            "profitablecpmrate.com",
+            "profitabledisplaynetwork.com",
             "topcreativeformat.com",
             "betteradsystem.com",
             "wayfarerorthodox.com",
             "propellerads.com",
+            "propellerclick.com",
             "monetag.com",
             "alwingulla.com",
             "exoclick.com",
             "exosrv.com",
+            "exdynsrv.com",
             "juicyads.com",
+            "jads.co",
             "doubleclick.net",
             "googlesyndication.com",
+            "googleadservices.com",
             "adservice.google.com",
             "imasdk.googleapis.com",
+            "amazon-adsystem.com",
             "acscdn.com",
+            "acint.net",
+            "adtng.com",
             "histats.com",
             "dtscout.com",
             "amung.us",
             "mc.yandex.ru",
+            "statcounter.com",
             "onclickalgo.com",
             "onclickmax.com",
             "onclickperformance.com",
+            "onclickpredictiv.com",
+            "onclicksuper.com",
+            "onclasrv.com",
+            "oclasrv.com",
+            "onmarshtompor.com",
             "hilltopads.net",
             "trafficjunky.net",
             "trafficstars.com",
+            "traffichunt.com",
             "tapad.com",
             "outbrain.com",
             "taboola.com",
             "clickadu.com",
+            "clickadilla.com",
+            "clickaine.com",
+            "clksite.com",
             "admaven.com",
             "adcash.com",
             "tsyndicate.com",
             "magsrv.com",
             "realsrv.com",
+            "pemsrv.com",
             "bidgear.com",
             "rtmark.net",
             "pushame.com",
             "pushengage.com",
+            "pushwhy.com",
             "adsco.re",
             "galaksion.com",
             "evadav.com",
             "richpush.co",
+            "richads.com",
+            "rollerads.com",
             "zeropark.com",
             "bidvertiser.com",
             "adskeeper.com",
@@ -130,6 +174,7 @@ class MainActivity : AppCompatActivity() {
             "adspyglass.com",
             "springserve.com",
             "spotxchange.com",
+            "spotx.tv",
             "criteo.com",
             "pubmatic.com",
             "adnxs.com",
@@ -139,39 +184,194 @@ class MainActivity : AppCompatActivity() {
             "smartadserver.com",
             "revcontent.com",
             "a-ads.com",
+            "deloplen.com",
+            "dolohen.com",
+            "wpadmngr.com",
+            "libtl.com",
+            "kaprila.com",
+            "o333o.com",
+            "xlirdr.com",
+            "cpx.to",
+            "plugrush.com",
+            "voluumtrk.com",
+            "redirectvoluum.com",
+            "vidazoo.com",
+            "vdo.ai",
+            "aniview.com",
+            "connatix.com",
+            "primis.tech",
+            "teads.tv",
+            "stickyadstv.com",
+            "lkqd.net",
+            "moatads.com",
+            "doubleverify.com",
+            "adsafeprotected.com",
+            "integralads.com",
             "stripchat.com",
             "chaturbate.com",
             "bongacams.com",
+            "livejasmin.com",
+            "faphouse.com",
             "1xbet.com",
+            "1win.pro",
+            "melbet.com",
             "mostbet.com",
             "bet365.com",
-            "stake.com"
+            "betwinner.com",
+            "stake.com",
+            "roobet.com",
+            "bc.game",
+            "pin-up.bet",
+            "lospollos.com",
+            "linkvertise.com"
         )
 
-        // URL path fragments used by in-player fake-VPN modals, QR scams & VAST/popunder scripts
+        // Third-party ad subdomain prefixes (never applied to whitelisted app/media/auth hosts)
+        private val AD_HOST_PREFIXES = listOf(
+            "ad.",
+            "ads.",
+            "adserver.",
+            "adservice.",
+            "pop.",
+            "pops.",
+            "popup.",
+            "popunder.",
+            "vast.",
+            "vpaid.",
+            "banner.",
+            "banners.",
+            "click.",
+            "clk.",
+            "track.",
+            "tracker.",
+            "promo.",
+            "syndication.",
+            "exosrv.",
+            "realsrv.",
+            "magsrv.",
+            "pemsrv.",
+            "oclasrv.",
+            "onclasrv.",
+            "bet.",
+            "casino."
+        )
+
+        // URL path fragments used by fake-CAPTCHA QR scams, fake-VPN modals & VAST/popunder scripts
         private val BLOCKED_URL_FRAGMENTS = listOf(
             "popunder",
             "/pop.js",
+            "/pops/",
+            "/ads/",
+            "/adserver",
             "vast.xml",
+            "/vast",
+            "vmap",
             "/vpaid",
+            "ima3.js",
+            "preroll",
+            "midroll",
+            "ad_tag",
+            "adtag",
+            "adunit",
+            "adframe",
+            "adslot",
             "pagead/",
-            "adserver",
             "fakevpn",
             "install-vpn",
             "antiadblock",
+            "blockadblock",
+            "fuckadblock",
+            "disable-devtool",
+            "devtools-detector",
+            "not-a-robot",
+            "notarobot",
+            "verify-human",
+            "human-verify",
+            "humanverify",
+            "qr-verify",
+            "qrcode-verify",
             "doubleclick",
             "adclick",
             "adnetwork",
             "clk.tradedoubler",
             "betting",
-            "casino"
+            "casino",
+            "gambling",
+            "sportsbook",
+            "1xbet",
+            "mostbet"
+        )
+
+        private val VAST_URL_FRAGMENTS = listOf(
+            "vast.xml",
+            "/vast",
+            "vmap",
+            "/vpaid",
+            "preroll",
+            "midroll",
+            "adtag",
+            "ad_tag"
         )
 
         private val SAFE_MEDIA_EXTENSIONS = listOf(
-            ".m3u8", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s"
+            ".m3u8", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s", ".aac", ".m4a"
         )
 
-        // Trusted Google Auth / Firebase popup domains allowed inside OAuth overlay
+        // Core first-party & metadata hosts that MUST NEVER be blocked by any ad list
+        private val SAFE_WHITELIST_HOSTS = listOf(
+            "run.app",
+            "localhost",
+            "127.0.0.1",
+            "accounts.google.com",
+            "accounts.youtube.com",
+            "apis.google.com",
+            "firebaseapp.com",
+            "web.app",
+            "firebaseio.com",
+            "firestore.googleapis.com",
+            "identitytoolkit.googleapis.com",
+            "securetoken.googleapis.com",
+            "googleusercontent.com",
+            "gstatic.com",
+            "googleapis.com",
+            "firebase.google.com",
+            "google.com",
+            "g.co",
+            "imdb.com",
+            "media-amazon.com",
+            "metahub.space",
+            "strem.io",
+            "stremio.com",
+            "themoviedb.org",
+            "tmdb.org",
+            "wikipedia.org",
+            "wikimedia.org",
+            "youtube.com",
+            "youtube-nocookie.com",
+            "ytimg.com",
+            "googlevideo.com",
+            "opensubtitles.org",
+            "opensubtitles.com",
+            "jikan.moe",
+            "myanimelist.net",
+            "anilist.co",
+            "github.com",
+            "githubusercontent.com",
+            "vidsrc.sh",
+            "vidsrc.icu",
+            "vidsrc.cc",
+            "vidsrc.xyz",
+            "vidsrc.to",
+            "vidsrc.me",
+            "vidsrc.in",
+            "vidsrc.pm",
+            "vidsrc.net",
+            "vidsrc-embed.ru",
+            "vidsrc-embed.su",
+            "cloudnestra.com"
+        )
+
+        // Trusted Google Auth / Firebase popup domains allowed inside OAuth overlay (Android Mobile)
         private val AUTH_POPUP_HOSTS = listOf(
             "accounts.google.com",
             "accounts.youtube.com",
@@ -190,6 +390,10 @@ class MainActivity : AppCompatActivity() {
         // Clean modern Chrome Mobile UA (matches Blink WebView engine without "; wv)" token)
         private const val GOOGLE_AUTH_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
+
+        // Clean Desktop Chrome UA for Fire TV Stick (prevents ad networks from serving Smart-TV QR-code scams!)
+        private const val FIRE_TV_DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -284,6 +488,7 @@ class MainActivity : AppCompatActivity() {
             rootContainer.post { ViewCompat.requestApplyInsets(rootContainer) }
         }
 
+        initAdBlockEngine()
         configureWebView(webView)
         setupBackNavigation()
 
@@ -294,6 +499,94 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(getConfiguredServerUrl())
     }
 
+    private fun initAdBlockEngine() {
+        dynamicBlockedHosts.addAll(BUILTIN_BLOCKED_AD_HOSTS)
+        blocklistExecutor.execute {
+            val cacheFile = File(filesDir, OISD_CACHE_FILE)
+            if (cacheFile.exists() && cacheFile.length() > 1024L) {
+                try {
+                    cacheFile.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            val clean = line.trim().lowercase()
+                            if (clean.isNotEmpty() && !clean.startsWith("#") && clean.contains(".")) {
+                                dynamicBlockedHosts.add(clean)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            val isStale = !cacheFile.exists() ||
+                cacheFile.length() < 1024L ||
+                (System.currentTimeMillis() - cacheFile.lastModified() > OISD_REFRESH_INTERVAL_MS)
+
+            if (isStale) {
+                val downloaded = HashSet<String>(70000)
+                downloaded.addAll(BUILTIN_BLOCKED_AD_HOSTS)
+                for (listUrl in LIVE_BLOCKLIST_URLS) {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(listUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8000
+                            readTimeout = 15000
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", FIRE_TV_DESKTOP_USER_AGENT)
+                        }
+                        if (conn.responseCode in 200..299) {
+                            BufferedReader(InputStreamReader(conn.inputStream)).useLines { lines ->
+                                lines.forEach { raw ->
+                                    val trimmed = raw.trim().lowercase()
+                                    if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                                        val token = trimmed.substringAfterLast(' ').substringAfterLast('\t')
+                                        if (token.contains(".") && !token.contains("/") && !token.startsWith("0.0.0.0") && !token.startsWith("127.0.0.1")) {
+                                            downloaded.add(token)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        conn?.disconnect()
+                    }
+                }
+                if (downloaded.size > 1000) {
+                    dynamicBlockedHosts.addAll(downloaded)
+                    try {
+                        cacheFile.bufferedWriter().use { writer ->
+                            downloaded.forEach { domain ->
+                                writer.write(domain)
+                                writer.newLine()
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isWhitelistedHost(host: String): Boolean {
+        val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+        if (baseHost.isNotEmpty() && (host == baseHost || host.endsWith(".$baseHost"))) {
+            return true
+        }
+        return SAFE_WHITELIST_HOSTS.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun isBlockedAdHost(host: String): Boolean {
+        if (host.isEmpty() || isWhitelistedHost(host)) return false
+        if (AD_HOST_PREFIXES.any { host.startsWith(it) }) return true
+        var candidate = host
+        while (true) {
+            if (dynamicBlockedHosts.contains(candidate)) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0 || dot == candidate.length - 1) return false
+            candidate = candidate.substring(dot + 1)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(target: WebView) {
         val settings = target.settings
@@ -301,8 +594,9 @@ class MainActivity : AppCompatActivity() {
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.setSupportMultipleWindows(true)
+        // Fire TV authenticates via QR code (never OAuth popup), so disable window.open() at Chromium engine level!
+        settings.javaScriptCanOpenWindowsAutomatically = !isFireOrAndroidTv
+        settings.setSupportMultipleWindows(!isFireOrAndroidTv)
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.builtInZoomControls = false
@@ -310,11 +604,16 @@ class MainActivity : AppCompatActivity() {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
-        // Clean Chrome Mobile/Desktop User-Agent (removes "; wv)" so Google Sign-In works cleanly!)
-        val defaultUa = settings.userAgentString
-        settings.userAgentString = defaultUa
-            .replace("; wv)", ")")
-            .replace("Version/4.0 ", "")
+        // Fire TV uses Desktop Chrome UA so ad networks STOP serving giant Smart-TV Fake-CAPTCHA QR scams!
+        // Android Mobile keeps clean Chrome Mobile UA (without "; wv)") so Google Sign-In works cleanly.
+        if (isFireOrAndroidTv) {
+            settings.userAgentString = FIRE_TV_DESKTOP_USER_AGENT
+        } else {
+            val defaultUa = settings.userAgentString
+            settings.userAgentString = defaultUa
+                .replace("; wv)", ")")
+                .replace("Version/4.0 ", "")
+        }
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -332,15 +631,48 @@ class MainActivity : AppCompatActivity() {
                 val fullUrl = uri.toString().lowercase()
                 val pathLower = uri.path?.lowercase() ?: ""
 
-                // Never interfere with actual video/subtitle streams
+                // Never interfere with actual video/audio/subtitle streams
                 if (SAFE_MEDIA_EXTENSIONS.any { pathLower.endsWith(it) }) {
                     return super.shouldInterceptRequest(view, request)
                 }
 
-                val isBlockedHost = BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }
+                // Never interfere with La App itself or Google/Firebase authentication
+                val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+                val isAppOrAuth = (baseHost.isNotEmpty() && (host == baseHost || host.endsWith(".$baseHost"))) ||
+                    AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
+                if (isAppOrAuth) {
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                val isBlockedHost = isBlockedAdHost(host)
                 val isBlockedPattern = BLOCKED_URL_FRAGMENTS.any { fullUrl.contains(it) }
 
                 if (isBlockedHost || isBlockedPattern) {
+                    // VAST/VMAP pre-roll requests get a valid empty VAST XML so the video starts instantly instead of stalling
+                    if (VAST_URL_FRAGMENTS.any { fullUrl.contains(it) }) {
+                        val emptyVast = "<VAST version=\"3.0\"></VAST>".toByteArray(Charsets.UTF_8)
+                        return WebResourceResponse(
+                            "application/xml",
+                            "utf-8",
+                            200,
+                            "OK",
+                            mapOf("Access-Control-Allow-Origin" to "*"),
+                            ByteArrayInputStream(emptyVast)
+                        )
+                    }
+                    // Blocked JS ad/anti-adblock loaders get a harmless 200 OK empty script so players never trigger anti-adblock walls
+                    val fetchDest = request.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
+                    if (pathLower.endsWith(".js") || fetchDest == "script") {
+                        val noopJs = "/* blocked */".toByteArray(Charsets.UTF_8)
+                        return WebResourceResponse(
+                            "application/javascript",
+                            "utf-8",
+                            200,
+                            "OK",
+                            mapOf("Access-Control-Allow-Origin" to "*"),
+                            ByteArrayInputStream(noopJs)
+                        )
+                    }
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -360,13 +692,27 @@ class MainActivity : AppCompatActivity() {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase() ?: ""
                 val host = uri.host?.lowercase() ?: ""
+                val fullUrl = uri.toString().lowercase()
 
-                // Block non-HTTP ad intent traps
+                // Block non-HTTP ad intent traps (intent://, market://, tel://, tg://)
                 if (scheme != "http" && scheme != "https") {
                     return true
                 }
-                // Block known ad/popup redirect hosts
-                if (BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }) {
+
+                // Lockdown main frame: embedded video iframes may NEVER hijack the main WebView to an external ad domain
+                if (request.isForMainFrame) {
+                    val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+                    val isTrustedMain = host == baseHost ||
+                        host == "localhost" ||
+                        host == "127.0.0.1" ||
+                        AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
+                    if (!isTrustedMain) {
+                        return true
+                    }
+                }
+
+                // Block known ad/popup/fake-CAPTCHA redirect hosts & patterns in subframes
+                if (isBlockedAdHost(host) || BLOCKED_URL_FRAGMENTS.any { fullUrl.contains(it) }) {
                     return true
                 }
                 return false
@@ -470,8 +816,8 @@ class MainActivity : AppCompatActivity() {
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                // Never allow popup windows (QR/VPN/betting ads) while the video player is open
-                if (isTvPlayerOpen) {
+                // Never allow popup windows on Fire TV or while the video player is open
+                if (isFireOrAndroidTv || isTvPlayerOpen) {
                     return false
                 }
                 closeAuthPopup()
@@ -536,7 +882,7 @@ class MainActivity : AppCompatActivity() {
                     if (scheme != "http" && scheme != "https") return false
                     val host = parsed.host?.lowercase() ?: ""
                     if (host.isEmpty()) return true
-                    if (BLOCKED_AD_HOSTS.any { host == it || host.endsWith(".$it") }) return false
+                    if (isBlockedAdHost(host)) return false
                     val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
                     return host == baseHost ||
                         AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
@@ -963,6 +1309,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setTvPlayerOpen(open: Boolean) {
             isTvPlayerOpen = open
+        }
+
+        @JavascriptInterface
+        fun hideKeyboard() {
+            runOnUiThread {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(webView.windowToken, 0)
+            }
         }
 
         @JavascriptInterface

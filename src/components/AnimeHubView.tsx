@@ -375,92 +375,17 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
     [onOpenQuickActions, resolveNativeAnimeItem]
   );
 
-  // Fire Stick / Smart TV D-Pad Spatial Navigation across rows & columns
+  // Close fallback modal cleanly on Escape/Backspace (all other D-pad movement is handled by global useTvDpadNavigation)
   useEffect(() => {
-    const handleTvKeyDown = (e: KeyboardEvent) => {
-      if (unresolvedFallbackAnime) {
-        if (e.key === 'Escape' || e.key === 'Backspace') {
-          e.preventDefault();
-          setUnresolvedFallbackAnime(null);
-        }
-        return;
-      }
-
-      const activeEl = document.activeElement as HTMLElement | null;
-      if (!activeEl || !containerRef.current?.contains(activeEl)) return;
-      if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          const firstRowTarget = containerRef.current.querySelector<HTMLElement>(
-            '[data-tv-row][data-tv-col="0"]'
-          );
-          firstRowTarget?.focus();
-          firstRowTarget?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-        }
-        return;
-      }
-
-      const rowAttr = activeEl.getAttribute('data-tv-row');
-      const colAttr = activeEl.getAttribute('data-tv-col');
-      if (rowAttr === null || colAttr === null) return;
-
-      const currentRow = Number(rowAttr);
-      const currentCol = Number(colAttr);
-
-      const getRowElements = (rowIdx: number) =>
-        Array.from(
-          containerRef.current?.querySelectorAll<HTMLElement>(`[data-tv-row="${rowIdx}"]`) || []
-        );
-
-      const getAllRowIndices = () => {
-        const set = new Set<number>();
-        containerRef.current?.querySelectorAll<HTMLElement>('[data-tv-row]').forEach(el => {
-          const val = Number(el.getAttribute('data-tv-row'));
-          if (!Number.isNaN(val)) set.add(val);
-        });
-        return Array.from(set).sort((a, b) => a - b);
-      };
-
-      const focusTarget = (el?: HTMLElement) => {
-        if (!el) return;
-        el.focus();
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      };
-
-      if (e.key === 'ArrowRight') {
-        const items = getRowElements(currentRow);
-        if (currentCol + 1 < items.length) {
-          e.preventDefault();
-          focusTarget(items[currentCol + 1]);
-        }
-      } else if (e.key === 'ArrowLeft') {
-        const items = getRowElements(currentRow);
-        if (currentCol - 1 >= 0) {
-          e.preventDefault();
-          focusTarget(items[currentCol - 1]);
-        }
-      } else if (e.key === 'ArrowDown') {
-        const rows = getAllRowIndices();
-        const nextRow = rows.find(r => r > currentRow);
-        if (nextRow !== undefined) {
-          e.preventDefault();
-          const nextItems = getRowElements(nextRow);
-          focusTarget(nextItems[Math.min(currentCol, nextItems.length - 1)]);
-        }
-      } else if (e.key === 'ArrowUp') {
-        const rows = getAllRowIndices();
-        const prevRows = rows.filter(r => r < currentRow);
-        const prevRow = prevRows[prevRows.length - 1];
-        if (prevRow !== undefined) {
-          e.preventDefault();
-          const prevItems = getRowElements(prevRow);
-          focusTarget(prevItems[Math.min(currentCol, prevItems.length - 1)]);
-        }
+    if (!unresolvedFallbackAnime) return;
+    const handleFallbackEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        setUnresolvedFallbackAnime(null);
       }
     };
-
-    window.addEventListener('keydown', handleTvKeyDown);
-    return () => window.removeEventListener('keydown', handleTvKeyDown);
+    window.addEventListener('keydown', handleFallbackEsc);
+    return () => window.removeEventListener('keydown', handleFallbackEsc);
   }, [unresolvedFallbackAnime]);
 
   const scrollRow = (rowKey: string, direction: 'left' | 'right') => {
@@ -508,7 +433,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
     if (items.length === 0) return null;
 
     return (
-      <section className="flex flex-col gap-3">
+      <section data-tv-row-section="true" className="flex flex-col gap-3">
         <div className="flex items-end justify-between gap-4 px-1">
           <div>
             <h3 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -519,6 +444,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
           <div className="hidden sm:flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              data-tv-skip-focus="true"
               onClick={() => scrollRow(rowKey, 'left')}
               aria-label={`Desplazar ${title} a la izquierda`}
               className="w-9 h-9 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
@@ -527,6 +453,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
             </button>
             <button
               type="button"
+              data-tv-skip-focus="true"
               onClick={() => scrollRow(rowKey, 'right')}
               aria-label={`Desplazar ${title} a la derecha`}
               className="w-9 h-9 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
@@ -540,9 +467,10 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
           ref={el => {
             rowScrollerRefs.current[rowKey] = el;
           }}
-          className="flex items-start gap-4 overflow-x-auto pb-3 pt-1 px-1 scrollbar-none scroll-smooth"
+          data-tv-row-group="true"
+          className="flex items-start gap-4 overflow-x-auto py-3 px-2 scrollbar-none scroll-smooth"
         >
-          {items.map((anime, colIndex) => {
+          {items.map(anime => {
             const isResolvingThis = resolvingId === anime.anilistId;
             const imgBroken = Boolean(brokenImages[anime.posterUrl]);
             const epText = anime.nextEpisode
@@ -556,8 +484,6 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
             return (
               <LongPressCard
                 key={`${rowKey}-${anime.anilistId}`}
-                tvRow={rowIndex}
-                tvCol={colIndex}
                 ariaLabel={`${anime.title} — mantén presionado para agregar a listas o enviar a tu TV`}
                 onClick={() => void handleOpenNativeAnime(anime)}
                 onLongPress={() => void handleQuickActionNativeAnime(anime)}
@@ -629,7 +555,10 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
     <div ref={containerRef} className="flex flex-col gap-8">
       {/* HERO SPOTLIGHT BANNER (TV-Ready Focal Anchor) */}
       {spotlightAnime && !isFilteredView && (
-        <section className="relative w-full min-h-[340px] sm:min-h-[410px] rounded-3xl overflow-hidden border border-white/10 bg-[#0D1017] flex items-end shadow-2xl">
+        <section
+          data-tv-row-section="true"
+          className="relative w-full min-h-[340px] sm:min-h-[410px] rounded-3xl overflow-hidden border border-white/10 bg-[#0D1017] flex items-end shadow-2xl"
+        >
           {spotlightAnime.backdropUrl && !brokenImages[spotlightAnime.backdropUrl] ? (
             <img
               src={spotlightAnime.backdropUrl}
@@ -675,11 +604,10 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
               {spotlightAnime.synopsis}
             </p>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            <div data-tv-row-group="true" className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                data-tv-row={0}
-                data-tv-col={0}
+                data-tv-autofocus="true"
                 onClick={() => void handleOpenNativeAnime(spotlightAnime)}
                 disabled={resolvingId === spotlightAnime.anilistId}
                 className="min-h-[48px] px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm flex items-center gap-2.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white focus-visible:scale-[1.03]"
@@ -694,8 +622,6 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
 
               <button
                 type="button"
-                data-tv-row={0}
-                data-tv-col={1}
                 onClick={onOpenImdbSearch}
                 className="min-h-[48px] px-5 py-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-sm flex items-center gap-2 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:scale-[1.03]"
               >
@@ -753,15 +679,16 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
         </div>
 
         {/* Interactive Genre Tabs (Single-line buttons, 44px TV/Touch targets) */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-0.5 scrollbar-none">
-          {ANIME_GENRE_FILTERS.map((genre, idx) => {
+        <div
+          data-tv-row-group="true"
+          className="flex items-center gap-2 overflow-x-auto py-2 px-1 scrollbar-none"
+        >
+          {ANIME_GENRE_FILTERS.map(genre => {
             const isActive = selectedGenre === genre;
             return (
               <button
                 key={genre}
                 type="button"
-                data-tv-row={1}
-                data-tv-col={idx}
                 onClick={() => handleGenreSelect(genre)}
                 className={`min-h-[42px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
                   isActive
@@ -813,14 +740,12 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
             </div>
           ) : searchResults.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
-              {searchResults.map((anime, idx) => {
+              {searchResults.map(anime => {
                 const isResolvingThis = resolvingId === anime.anilistId;
                 const imgBroken = Boolean(brokenImages[anime.posterUrl]);
                 return (
                   <LongPressCard
                     key={anime.anilistId}
-                    tvRow={2 + Math.floor(idx / 6)}
-                    tvCol={idx % 6}
                     ariaLabel={`${anime.title} — mantén presionado para agregar a listas o enviar a tu TV`}
                     onClick={() => void handleOpenNativeAnime(anime)}
                     onLongPress={() => void handleQuickActionNativeAnime(anime)}
@@ -910,7 +835,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
         <div className="flex flex-col gap-9">
           {/* ROW A: CONTINUE WATCHING ANIME (Synced Episode & Minute) */}
           {continueWatchingAnime.length > 0 && (
-            <section className="flex flex-col gap-3">
+            <section data-tv-row-section="true" className="flex flex-col gap-3">
               <div className="flex items-end justify-between px-1">
                 <div>
                   <h3 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -922,12 +847,14 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-start gap-4 overflow-x-auto pb-2 pt-1 px-1 scrollbar-none">
-                {continueWatchingAnime.map(({ entry, media }, idx) => (
+              <div
+                data-tv-row-group="true"
+                className="flex items-start gap-4 overflow-x-auto py-3 px-2 scrollbar-none"
+              >
+                {continueWatchingAnime.map(({ entry, media }) => (
                   <LongPressCard
                     key={`cw-anime-${entry.imdbId}`}
-                    tvRow={2}
-                    tvCol={idx}
+                    tvImdbId={entry.imdbId}
                     ariaLabel={`${media.title} — mantén presionado para opciones`}
                     onClick={() => onPlayMedia(media, entry.season, entry.episode)}
                     onLongPress={() => onOpenQuickActions?.(media)}
@@ -1038,7 +965,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
 
           {/* ROW D: INSTANT PRE-VERIFIED IMDb / EL SITIO ANIME (Always available even offline) */}
           {localCatalogAnime.length > 0 && (
-            <section className="flex flex-col gap-3">
+            <section data-tv-row-section="true" className="flex flex-col gap-3">
               <div className="flex items-end justify-between gap-4 px-1">
                 <div>
                   <h3 className="font-display text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -1051,6 +978,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                 <div className="hidden sm:flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
+                    data-tv-skip-focus="true"
                     onClick={() => scrollRow('local-imdb', 'left')}
                     aria-label="Desplazar acceso instantáneo a la izquierda"
                     className="w-9 h-9 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center justify-center"
@@ -1059,6 +987,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    data-tv-skip-focus="true"
                     onClick={() => scrollRow('local-imdb', 'right')}
                     aria-label="Desplazar acceso instantáneo a la derecha"
                     className="w-9 h-9 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 flex items-center justify-center"
@@ -1072,13 +1001,13 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                 ref={el => {
                   rowScrollerRefs.current['local-imdb'] = el;
                 }}
-                className="flex items-start gap-4 overflow-x-auto pb-3 pt-1 px-1 scrollbar-none scroll-smooth"
+                data-tv-row-group="true"
+                className="flex items-start gap-4 overflow-x-auto py-3 px-2 scrollbar-none scroll-smooth"
               >
-                {localCatalogAnime.map((item, colIdx) => (
+                {localCatalogAnime.map(item => (
                   <LongPressCard
                     key={`local-${item.imdbId}`}
-                    tvRow={5}
-                    tvCol={colIdx}
+                    tvImdbId={item.imdbId}
                     ariaLabel={`${item.title} — mantén presionado para opciones`}
                     onClick={() => onSelectMedia(item)}
                     onLongPress={() => onOpenQuickActions?.(item)}

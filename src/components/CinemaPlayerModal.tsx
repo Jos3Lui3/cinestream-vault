@@ -798,14 +798,14 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     }
   };
 
-  // Notify native Fire TV APK that the player is open so D-pad stays on TV HUD (never trapped in iframe volume slider)
+  // Notify native Android / Fire TV APK that the player is open so popup ads are 100% blocked
+  // (and on Fire TV, D-pad stays on the TV HUD instead of getting trapped in iframe controls)
   useEffect(() => {
-    if (!isTvMode) return;
     window.CineStreamNative?.setTvPlayerOpen?.(true);
     return () => {
       window.CineStreamNative?.setTvPlayerOpen?.(false);
     };
-  }, [isTvMode]);
+  }, []);
 
   // Wire physical Fire TV Stick remote media buttons (Play/Pause, Rewind, Fast-Forward) directly to Mando Directo
   const tvMediaHandlersRef = useRef<{
@@ -1133,6 +1133,26 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             >
               <RefreshCw className={`w-4 h-4 ${isRotatingMirror ? 'animate-spin' : ''}`} />
               <span>Cambiar Servidor</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                revealTvHud();
+                const nextShield: AdShieldMode =
+                  adShieldLevel === 'strict' ? 'firefox_native' : 'strict';
+                onChangeAdShield(nextShield);
+                setResumeStartAt(elapsedSeconds);
+                setIframeKey(prev => prev + 1);
+              }}
+              className={`min-h-[48px] px-4 py-2.5 rounded-xl border font-bold text-sm flex items-center gap-1.5 whitespace-nowrap ${
+                adShieldLevel === 'strict'
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                  : 'bg-white/10 border-white/15 text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{adShieldLevel === 'strict' ? 'Escudo: Estricto' : 'Escudo: Directo'}</span>
             </button>
 
             <button

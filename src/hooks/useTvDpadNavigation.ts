@@ -177,10 +177,33 @@ export function useTvDpadNavigation({
       }
     };
 
+    const dismissActiveInput = (el: HTMLElement) => {
+      el.blur();
+      try {
+        window.CineStreamNative?.hideKeyboard?.();
+      } catch {
+        // Ignore bridge absence
+      }
+    };
+
     const performBack = (): boolean => {
       const scopeRoot = getActiveScopeRoot();
       const activeEl = document.activeElement as HTMLElement | null;
       const isModalOpen = scopeRoot !== document.body;
+
+      // 0. If currently trapped inside a text input on Fire TV, pressing Back first leaves the text box cleanly
+      if (isTvModeActive() && isTypingElement(activeEl) && activeEl) {
+        dismissActiveInput(activeEl);
+        const focusables = getVisibleFocusables(scopeRoot).filter(el => !isTypingElement(el));
+        const nextBtn =
+          focusables.find(el => el.dataset.tvAutofocus === 'true') ||
+          focusables.find(el => !el.closest('[data-tv-rail="true"]')) ||
+          focusables[0];
+        if (nextBtn) {
+          focusElementCentered(nextBtn, true);
+          return true;
+        }
+      }
 
       // 1. If a modal/player/sheet is open, close it via onBack and restore focus to the last content card
       if (isModalOpen) {
@@ -253,15 +276,41 @@ export function useTvDpadNavigation({
         return;
       }
 
-      if (isTypingElement(activeEl)) return;
-      if (activeEl?.closest('[data-tv-row][data-tv-col]')) return;
       if (activeEl?.closest('[data-lightbox-active="true"]')) return;
+
+      // Allow Fire TV D-pad to ESCAPE text boxes effortlessly!
+      // ArrowUp / ArrowDown ALWAYS exit the text box to browse results/cards above or below;
+      // ArrowLeft at start of text (or empty) and ArrowRight at end of text (or empty) also escape cleanly.
+      let exitedTypingElement = false;
+      if (isTypingElement(activeEl) && activeEl) {
+        const isInputOrTextarea =
+          activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA';
+        const inputEl = isInputOrTextarea
+          ? (activeEl as HTMLInputElement | HTMLTextAreaElement)
+          : null;
+        const valLen = inputEl?.value?.length ?? 0;
+        const caretStart = inputEl?.selectionStart ?? 0;
+        const caretEnd = inputEl?.selectionEnd ?? valLen;
+
+        const shouldEscapeInput =
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          !isInputOrTextarea ||
+          (e.key === 'ArrowLeft' && (valLen === 0 || (caretStart === 0 && caretEnd === 0))) ||
+          (e.key === 'ArrowRight' && (valLen === 0 || (caretStart === valLen && caretEnd === valLen)));
+
+        if (!shouldEscapeInput) {
+          return;
+        }
+        dismissActiveInput(activeEl);
+        exitedTypingElement = true;
+      }
 
       const scopeRoot = getActiveScopeRoot();
       const focusables = getVisibleFocusables(scopeRoot);
       if (focusables.length === 0) return;
 
-      // Recover focus if lost, on body, or trapped on an iframe
+      // Recover focus if lost, on body, outside active modal scope, or trapped on an iframe
       if (
         !activeEl ||
         !scopeRoot.contains(activeEl) ||
@@ -274,6 +323,38 @@ export function useTvDpadNavigation({
           focusables.find(el => !el.closest('[data-tv-rail="true"]')) ||
           focusables[0];
         focusElementCentered(preferred, true);
+        return;
+      }
+
+      // If we just escaped a text input with ArrowUp/ArrowDown/ArrowLeft/ArrowRight,
+      // jump spatially from the input's visual coordinates directly to the nearest button/card!
+      if (exitedTypingElement) {
+        const nonInputCandidates =
+          scopeRoot === document.body
+            ? focusables.filter(el => el !== activeEl && !el.closest('[data-tv-rail="true"]'))
+            : focusables.filter(el => el !== activeEl);
+        const nextFromInput = findSpatialNext(activeEl, nonInputCandidates, e.key);
+        if (nextFromInput) {
+          e.preventDefault();
+          focusElementCentered(nextFromInput, e.key === 'ArrowUp' || e.key === 'ArrowDown');
+          return;
+        }
+        if (e.key === 'ArrowLeft' && scopeRoot === document.body && focusActiveRailButton()) {
+          e.preventDefault();
+          return;
+        }
+        if (e.key === 'ArrowDown' && nonInputCandidates.length > 0) {
+          const inputBottom = activeEl.getBoundingClientRect().bottom;
+          const below = nonInputCandidates.find(
+            el => el.getBoundingClientRect().top >= inputBottom - 8
+          );
+          if (below) {
+            e.preventDefault();
+            focusElementCentered(below, true);
+            return;
+          }
+        }
+        e.preventDefault();
         return;
       }
 

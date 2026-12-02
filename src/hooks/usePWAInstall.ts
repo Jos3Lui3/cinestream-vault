@@ -22,6 +22,7 @@ declare global {
       openServerUrlDialog?: () => void;
       tapViewportPoint?: (xRatio: number, yRatio: number) => void;
       setTvPlayerOpen?: (open: boolean) => void;
+      hideKeyboard?: () => void;
     };
   }
 }

@@ -151,6 +151,16 @@ export const ImdbResolverModal: React.FC<ImdbResolverModalProps> = ({
           accentTone: (['amber', 'teal', 'crimson', 'indigo', 'emerald'] as const)[idx % 5]
         }));
         setSearchResults(mapped);
+        // On Fire TV, move focus directly out of the text box into the first result so user can pick immediately!
+        if (document.querySelector('[data-tv-mode="true"]')) {
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          window.CineStreamNative?.hideKeyboard?.();
+          requestAnimationFrame(() => {
+            const firstResultBtn = document.querySelector<HTMLElement>('[data-imdb-first-result="true"]');
+            firstResultBtn?.focus();
+            firstResultBtn?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+        }
       } else {
         setErrorMsg(
           'No se encontraron resultados para esa búsqueda. Prueba con otro título o código ttXXXXXXX.'
@@ -184,7 +194,12 @@ export const ImdbResolverModal: React.FC<ImdbResolverModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#07080C]/95 backdrop-blur-md flex flex-col overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Buscador Oficial IMDb"
+      className="fixed inset-0 z-50 bg-[#07080C]/95 backdrop-blur-md flex flex-col overflow-y-auto"
+    >
       {/* Sticky Top Header Bar with Clear "Volver Atrás" Button */}
       <div className="sticky top-0 z-30 bg-[#0B0D14]/95 backdrop-blur-md border-b border-slate-800/90 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
         <button
@@ -287,7 +302,7 @@ export const ImdbResolverModal: React.FC<ImdbResolverModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {searchResults.map(item => {
+              {searchResults.map((item, resultIdx) => {
                 const isDetailLoading = loadingId === `detail-${item.imdbId}`;
                 const isPlayLoading = loadingId === `play-${item.imdbId}`;
 
@@ -299,8 +314,9 @@ export const ImdbResolverModal: React.FC<ImdbResolverModalProps> = ({
                     {/* Official IMDb Poster Photo on the Left (Always Visible!) */}
                     <button
                       type="button"
+                      data-imdb-first-result={resultIdx === 0 ? 'true' : undefined}
                       onClick={() => handleOpenFullDetail(item)}
-                      className="w-24 sm:w-28 rounded-xl overflow-hidden border border-white/10 shrink-0 relative group focus:outline-none"
+                      className="w-24 sm:w-28 rounded-xl overflow-hidden border border-white/10 shrink-0 relative group focus:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
                     >
                       <MediaPoster
                         item={item}
