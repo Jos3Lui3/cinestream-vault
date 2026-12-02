@@ -3,6 +3,7 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -107,6 +108,32 @@ export async function signInWithGoogle(): Promise<User | null> {
     return null;
   }
   const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signInWithGoogleForTvPairing(): Promise<{
+  user: User;
+  idToken: string | null;
+  accessToken: string | null;
+}> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  return {
+    user: result.user,
+    idToken: credential?.idToken ?? null,
+    accessToken: credential?.accessToken ?? null
+  };
+}
+
+export async function signInWithGoogleTokens(
+  idToken: string | null,
+  accessToken: string | null
+): Promise<User> {
+  const credential = GoogleAuthProvider.credential(
+    idToken || undefined,
+    accessToken || undefined
+  );
+  const result = await signInWithCredential(auth, credential);
   return result.user;
 }
 

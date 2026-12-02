@@ -7,6 +7,7 @@ import {
   Info,
   Play,
   Plus,
+  RotateCcw,
   Trash2,
   X
 } from 'lucide-react';
@@ -17,8 +18,10 @@ interface MediaQuickActionsSheetProps {
   item: MediaItem;
   lists: CustomList[];
   watchProgress?: WatchProgressEntry;
+  isTvMode?: boolean;
   onClose: () => void;
   onPlay: (item: MediaItem, season?: number, episode?: number) => void;
+  onPlayFromStart?: (item: MediaItem, season?: number, episode?: number) => void;
   onOpenDetails: (item: MediaItem) => void;
   onToggleItemInList: (listId: string, imdbId: string) => void;
   onCreateListAndAdd: (name: string, imdbId: string) => void;
@@ -30,8 +33,10 @@ export const MediaQuickActionsSheet: React.FC<MediaQuickActionsSheetProps> = ({
   item,
   lists,
   watchProgress,
+  isTvMode = false,
   onClose,
   onPlay,
+  onPlayFromStart,
   onOpenDetails,
   onToggleItemInList,
   onCreateListAndAdd,
@@ -136,11 +141,13 @@ export const MediaQuickActionsSheet: React.FC<MediaQuickActionsSheetProps> = ({
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
+              autoFocus={isTvMode}
+              data-tv-autofocus="true"
               onClick={() => {
                 onClose();
                 onPlay(item, watchProgress?.season, watchProgress?.episode);
               }}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>{watchProgress ? 'Continuar' : 'Reproducir'}</span>
@@ -151,14 +158,28 @@ export const MediaQuickActionsSheet: React.FC<MediaQuickActionsSheetProps> = ({
                 onClose();
                 onOpenDetails(item);
               }}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
             >
               <Info className="w-4 h-4 text-amber-400" />
               <span>Ver Ficha</span>
             </button>
           </div>
 
-          {onSendToTv && (
+          {watchProgress && onPlayFromStart && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onPlayFromStart(item, watchProgress.season, watchProgress.episode);
+              }}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+            >
+              <RotateCcw className="w-4 h-4 text-amber-400" />
+              <span>Ver desde 0:00</span>
+            </button>
+          )}
+
+          {onSendToTv && !isTvMode && (
             <button
               type="button"
               onClick={() => {
@@ -180,7 +201,7 @@ export const MediaQuickActionsSheet: React.FC<MediaQuickActionsSheetProps> = ({
                 onRemoveFromContinueWatching(item.imdbId);
                 onClose();
               }}
-              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-rose-950/50 hover:bg-rose-950/80 border border-rose-800/60 text-rose-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-400"
+              className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-950/90 border border-rose-700/70 text-rose-100 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-rose-400"
             >
               <Trash2 className="w-4 h-4 text-rose-400" />
               <span>Quitar de «Continuar Viendo»</span>

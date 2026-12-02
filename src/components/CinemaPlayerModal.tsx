@@ -71,6 +71,7 @@ interface CinemaPlayerModalProps {
   onPlaySimilarMedia?: (nextItem: MediaItem) => void;
   onOpenQuickActions?: (nextItem: MediaItem) => void;
   onRegisterCatalogItems?: (items: MediaItem[]) => void;
+  isTvMode?: boolean;
 }
 
 interface RemoteSubtitleResult {
@@ -119,7 +120,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   onSelectSimilarMedia,
   onPlaySimilarMedia,
   onOpenQuickActions,
-  onRegisterCatalogItems
+  onRegisterCatalogItems,
+  isTvMode = false
 }) => {
   const [season, setSeason] = useState<number>(initialProgress?.season || 1);
   const [episode, setEpisode] = useState<number>(initialProgress?.episode || 1);
@@ -473,14 +475,14 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.imdbId, season, episode]);
 
-  // Fallback progress timer when iframe doesn't emit PLAYER_EVENT
+  // Fallback progress timer only when actively playing and iframe hasn't emitted PLAYER_EVENT
   useEffect(() => {
+    if (livePlayerStatus !== 'playing' || hasReceivedPlayerEvent) return;
     const interval = setInterval(() => {
-      if (livePlayerStatus === 'paused') return;
       setElapsedSeconds(prev => Math.min(durationSeconds, prev + 10));
     }, 10000);
     return () => clearInterval(interval);
-  }, [durationSeconds, livePlayerStatus]);
+  }, [durationSeconds, livePlayerStatus, hasReceivedPlayerEvent]);
 
   // High-precision subtitle clock only when optional floating overlay is explicitly enabled
   useEffect(() => {
@@ -490,15 +492,6 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     }, 250);
     return () => clearInterval(timer);
   }, [showFloatingSubOverlay, activeSubTrack, subClockRunning]);
-
-  useEffect(() => {
-    const initialElapsed = elapsedSeconds > 60 ? elapsedSeconds : 180;
-    if (elapsedSeconds === 0) {
-      setElapsedSeconds(initialElapsed);
-    }
-    persistCurrentProgress(initialElapsed, season, episode);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.imdbId, season, episode]);
 
   // Host translated/external subtitle on CORS-enabled backend and inject directly into El Sitio's native player via ?sub_url=
   const hostTrackForNativeVidSrcPlayer = async (
@@ -737,6 +730,64 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     setSubClockSeconds(nextSec);
   };
 
+  // Notify native Fire TV APK that the player is open so D-pad stays on Mando Directo (never trapped in iframe volume slider)
+  useEffect(() => {
+    if (!isTvMode) return;
+    window.CineStreamNative?.setTvPlayerOpen?.(true);
+    return () => {
+      window.CineStreamNative?.setTvPlayerOpen?.(false);
+    };
+  }, [isTvMode]);
+
+  // Wire physical Fire TV Stick remote media buttons (Play/Pause, Rewind, Fast-Forward) directly to Mando Directo
+  const tvMediaHandlersRef = useRef<{
+    togglePlayPause: () => void;
+    play: () => void;
+    pause: () => void;
+    rewind: () => void;
+    fastForward: () => void;
+  }>({
+    togglePlayPause: () => {},
+    play: () => {},
+    pause: () => {},
+    rewind: () => {},
+    fastForward: () => {}
+  });
+
+  tvMediaHandlersRef.current = {
+    togglePlayPause: () => {
+      if (livePlayerStatus === 'playing') {
+        sendVidSrcCommand('pause');
+        setLivePlayerStatus('paused');
+        setSubClockRunning(false);
+      } else {
+        handleDirectPlayClick();
+      }
+    },
+    play: () => handleDirectPlayClick(),
+    pause: () => {
+      sendVidSrcCommand('pause');
+      setLivePlayerStatus('paused');
+      setSubClockRunning(false);
+    },
+    rewind: () => handleRemoteSeekDelta(-10),
+    fastForward: () => handleRemoteSeekDelta(10)
+  };
+
+  useEffect(() => {
+    const onTvMediaKey = (e: Event) => {
+      const action = (e as CustomEvent<{ action?: string }>).detail?.action;
+      if (!action) return;
+      if (action === 'play_pause') tvMediaHandlersRef.current.togglePlayPause();
+      else if (action === 'play') tvMediaHandlersRef.current.play();
+      else if (action === 'pause') tvMediaHandlersRef.current.pause();
+      else if (action === 'rewind') tvMediaHandlersRef.current.rewind();
+      else if (action === 'fast_forward') tvMediaHandlersRef.current.fastForward();
+    };
+    window.addEventListener('cinestream:tv-media-key', onTvMediaKey);
+    return () => window.removeEventListener('cinestream:tv-media-key', onTvMediaKey);
+  }, []);
+
   const currentAppUrl = typeof window !== 'undefined' ? window.location.href : '';
   const firefoxAndroidIntentUrl = currentAppUrl.startsWith('https://')
     ? `intent://${currentAppUrl.replace(/^https:\/\//, '')}#Intent;scheme=https;package=org.mozilla.firefox;end`
@@ -832,6 +883,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               key={`${embedUrl}-${adShieldLevel}-${iframeKey}`}
               src={embedUrl}
               title={`Reproductor ${item.title}`}
+              tabIndex={isTvMode ? -1 : undefined}
               sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
               referrerPolicy="no-referrer"
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
@@ -844,6 +896,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               key={`${embedUrl}-native-${iframeKey}`}
               src={embedUrl}
               title={`Reproductor ${item.title}`}
+              tabIndex={isTvMode ? -1 : undefined}
               referrerPolicy="no-referrer"
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
               allowFullScreen
@@ -877,6 +930,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             </span>
             <button
               type="button"
+              autoFocus={isTvMode}
+              data-tv-autofocus="true"
               onClick={handleDirectPlayClick}
               className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
@@ -1005,14 +1060,28 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               <option value="pt,es">Subtítulos de El Sitio: Portugués / Español</option>
             </select>
 
-            <a
-              href={firefoxAndroidIntentUrl}
-              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-              title="Abre La App directamente en tu Firefox con Anti-Ad"
-            >
-              <span>Abrir en Firefox Anti-Ad</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            {isTvMode ? (
+              <button
+                type="button"
+                onClick={() => {
+                  persistCurrentProgress();
+                  onClose();
+                }}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700/70 text-rose-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Salir</span>
+              </button>
+            ) : (
+              <a
+                href={firefoxAndroidIntentUrl}
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                title="Abre La App directamente en tu Firefox con Anti-Ad"
+              >
+                <span>Abrir en Firefox Anti-Ad</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
           </div>
         </div>
 

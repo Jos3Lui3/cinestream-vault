@@ -21,6 +21,7 @@ declare global {
       getAppVersion?: () => string;
       openServerUrlDialog?: () => void;
       tapViewportPoint?: (xRatio: number, yRatio: number) => void;
+      setTvPlayerOpen?: (open: boolean) => void;
     };
   }
 }

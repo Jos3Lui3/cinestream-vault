@@ -91,6 +91,7 @@ interface SettingsHubViewProps {
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onForceFirebaseSync: () => Promise<string | null>;
+  onOpenTvQrAuth?: () => void;
   // Local Profiles & PIN Lock props
   profiles: LocalUserProfile[];
   activeProfileId: string;
@@ -149,6 +150,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   onGoogleSignIn,
   onGoogleSignOut,
   onForceFirebaseSync,
+  onOpenTvQrAuth,
   profiles,
   activeProfileId,
   onSwitchProfile,
@@ -741,6 +743,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
           onGoogleSignIn={onGoogleSignIn}
           onGoogleSignOut={onGoogleSignOut}
           onForceFirebaseSync={onForceFirebaseSync}
+          onOpenTvQrAuth={onOpenTvQrAuth}
           isE2eeUnlocked={isE2eeUnlocked}
           e2eeVersion={e2eeVersion}
           lastE2eeSyncAt={lastE2eeSyncAt}

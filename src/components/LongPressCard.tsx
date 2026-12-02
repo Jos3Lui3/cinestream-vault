@@ -9,6 +9,7 @@ interface LongPressCardProps {
   ariaLabel?: string;
   tvRow?: number;
   tvCol?: number;
+  tvImdbId?: string;
 }
 
 /**
@@ -22,7 +23,8 @@ export const LongPressCard: React.FC<LongPressCardProps> = ({
   children,
   ariaLabel,
   tvRow,
-  tvCol
+  tvCol,
+  tvImdbId
 }) => {
   const longPress = useLongPressHandler(onLongPress, 520);
 
@@ -33,6 +35,7 @@ export const LongPressCard: React.FC<LongPressCardProps> = ({
       aria-label={ariaLabel}
       data-tv-row={tvRow}
       data-tv-col={tvCol}
+      data-tv-imdb-id={tvImdbId}
       onClick={onClick}
       onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -44,7 +47,7 @@ export const LongPressCard: React.FC<LongPressCardProps> = ({
         }
       }}
       {...longPress}
-      className={`select-none no-touch-callout cursor-pointer ${className}`}
+      className={`select-none no-touch-callout cursor-pointer ${tvImdbId ? 'tv-focus-card' : ''} ${className}`}
     >
       {children}
     </div>

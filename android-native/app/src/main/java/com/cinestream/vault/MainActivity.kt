@@ -56,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var activePopupWebView: WebView? = null
     private var lastBackPressMs: Long = 0L
+    @Volatile
+    private var isTvPlayerOpen: Boolean = false
+    private var menuKeyDownAtMs: Long = 0L
 
     private val isFireOrAndroidTv: Boolean by lazy {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -651,18 +654,22 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
 
-                // First ask La App's React navigation to close open modals/players/sagas
+                // First ask La App's React navigation to close open modals/players/sagas/confirmations
                 webView.evaluateJavascript(
                     """
                     (function() {
-                      var ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
-                      window.dispatchEvent(ev);
-                      return document.querySelectorAll('.fixed.inset-0').length > 0 ? 'MODAL' : 'ROOT';
+                      window.__cinestreamBackHandled = false;
+                      window.dispatchEvent(new CustomEvent('cinestream:tv-back'));
+                      if (!window.__cinestreamBackHandled) {
+                        var ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+                        window.dispatchEvent(ev);
+                      }
+                      return (window.__cinestreamBackHandled || document.querySelectorAll('[role="dialog"], .fixed.inset-0').length > 0) ? 'HANDLED' : 'ROOT';
                     })();
                     """.trimIndent()
                 ) { result ->
-                    val hadModal = result?.contains("MODAL") == true
-                    if (!hadModal) {
+                    val handled = result?.contains("HANDLED") == true
+                    if (!handled) {
                         if (webView.canGoBack()) {
                             webView.goBack()
                         } else {
@@ -684,12 +691,126 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun dispatchJsKeyToWindow(jsKey: String) {
+        val safeKey = jsKey.replace("'", "")
+        webView.evaluateJavascript(
+            """
+            (function() {
+              var active = document.activeElement;
+              if (active && active.tagName === 'IFRAME') {
+                active.blur();
+                document.body.focus();
+              }
+              if ('$safeKey' === 'Enter') {
+                if (active && active !== document.body && typeof active.click === 'function') {
+                  active.click();
+                  return;
+                }
+              }
+              var ev = new KeyboardEvent('keydown', { key: '$safeKey', code: '$safeKey', bubbles: true, cancelable: true });
+              window.dispatchEvent(ev);
+            })();
+            """.trimIndent(),
+            null
+        )
+    }
+
+    private fun dispatchTvMediaAction(action: String) {
+        val safeAction = action.replace("'", "")
+        webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('cinestream:tv-media-key', { detail: '$safeAction' }));",
+            null
+        )
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Long-press Menu button on Fire TV Stick opens native Server URL dialog
-        if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
-            showServerUrlDialog()
-            return true
+        val code = event.keyCode
+
+        // Physical Fire Stick Remote media buttons (Play/Pause, Rewind, Fast-Forward)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (code) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    dispatchTvMediaAction("play_pause")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    dispatchTvMediaAction("play")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    dispatchTvMediaAction("pause")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    dispatchTvMediaAction("rewind")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    dispatchTvMediaAction("fast_forward")
+                    return true
+                }
+            }
         }
+
+        // Fire Stick Remote Menu button (≡): short press opens TV Quick Actions, long press (>700ms) opens Server URL dialog
+        if (code == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                menuKeyDownAtMs = SystemClock.uptimeMillis()
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_UP) {
+                val heldMs = SystemClock.uptimeMillis() - menuKeyDownAtMs
+                if (heldMs >= 700L) {
+                    showServerUrlDialog()
+                } else {
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('cinestream:tv-menu-key'));",
+                        null
+                    )
+                }
+                return true
+            }
+        }
+
+        // Native fullscreen video controls on Fire TV Stick
+        if (isFireOrAndroidTv && customView != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        dispatchTvMediaAction("play_pause")
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        dispatchTvMediaAction("rewind")
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        dispatchTvMediaAction("fast_forward")
+                        return true
+                    }
+                }
+            }
+        }
+
+        // CRITICAL FIRE TV FIX: While video player modal is open, route D-Pad directly to La App's TV controls
+        // so Android WebView NEVER drops cursor focus into El Sitio's cross-origin iframe volume slider!
+        if (isFireOrAndroidTv && isTvPlayerOpen && customView == null && authPopupContainer.visibility != View.VISIBLE) {
+            val mappedKey = when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
+                KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
+                KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
+                KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "Enter"
+                else -> null
+            }
+            if (mappedKey != null) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    dispatchJsKeyToWindow(mappedKey)
+                }
+                return true
+            }
+        }
+
         return super.dispatchKeyEvent(event)
     }
 
@@ -796,6 +917,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openServerUrlDialog() {
             showServerUrlDialog()
+        }
+
+        @JavascriptInterface
+        fun setTvPlayerOpen(open: Boolean) {
+            isTvPlayerOpen = open
         }
 
         @JavascriptInterface

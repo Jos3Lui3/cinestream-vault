@@ -10,6 +10,7 @@ import {
   Lock,
   LockOpen,
   LogOut,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -43,6 +44,7 @@ interface DeviceSyncViewProps {
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onForceFirebaseSync: () => Promise<string | null>;
+  onOpenTvQrAuth?: () => void;
   // Legacy / Optional E2EE TV Pairing props
   isE2eeUnlocked: boolean;
   e2eeVersion: number;
@@ -77,6 +79,7 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
   onGoogleSignIn,
   onGoogleSignOut,
   onForceFirebaseSync,
+  onOpenTvQrAuth,
   isE2eeUnlocked,
   e2eeVersion,
   lastE2eeSyncAt,
@@ -311,59 +314,81 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={async () => {
-                setErrorMsg(null);
-                setFeedbackMsg(null);
-                setIsGoogleBusy(true);
-                const isNativeApk = isInsideNativeAndroidApk();
-                try {
-                  await onGoogleSignIn();
-                  if (isNativeApk) {
-                    setFeedbackMsg('Abriendo Google para iniciar sesión...');
-                  } else {
-                    setFeedbackMsg(
-                      '¡Cuenta de Google conectada! La sincronización automática en la nube ya está activa.'
-                    );
-                  }
-                } catch (err: unknown) {
-                  const code =
-                    typeof err === 'object' && err !== null && 'code' in err
-                      ? String((err as { code?: string }).code || '')
-                      : '';
-                  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-                    setErrorMsg('Se cerró la ventana de Google antes de terminar el inicio de sesión.');
-                  } else if (code === 'auth/unauthorized-domain') {
-                    setErrorMsg(
-                      'Este dominio aún no está autorizado en Firebase Authentication (auth/unauthorized-domain).'
-                    );
-                  } else if (code === 'auth/network-request-failed') {
-                    setErrorMsg('Sin conexión estable para conectar con Google. Revisa tu Wi-Fi o datos.');
-                  } else {
-                    setErrorMsg(
-                      `No se pudo completar el inicio de sesión con Google${code ? ` (${code})` : ''}. Inténtalo de nuevo.`
-                    );
-                  }
-                  setIsGoogleBusy(false);
-                } finally {
-                  if (!isNativeApk) {
-                    setIsGoogleBusy(false);
-                  }
-                }
-              }}
-              disabled={isGoogleBusy}
-              className="min-h-[46px] px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {isGoogleBusy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Cloud className="w-4 h-4" />
+            <>
+              {onOpenTvQrAuth && (
+                <button
+                  type="button"
+                  data-tv-autofocus={isTvMode ? 'true' : undefined}
+                  onClick={onOpenTvQrAuth}
+                  className={`min-h-[46px] px-5 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-lg transition-colors whitespace-nowrap shrink-0 ${
+                    isTvMode
+                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                      : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Vincular TV con Código QR</span>
+                </button>
               )}
-              <span>
-                {isGoogleBusy ? 'Conectando...' : 'Iniciar Sesión con Google y Sincronizar'}
-              </span>
-            </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  setErrorMsg(null);
+                  setFeedbackMsg(null);
+                  setIsGoogleBusy(true);
+                  const isNativeApk = isInsideNativeAndroidApk();
+                  try {
+                    await onGoogleSignIn();
+                    if (isNativeApk) {
+                      setFeedbackMsg('Abriendo Google para iniciar sesión...');
+                    } else {
+                      setFeedbackMsg(
+                        '¡Cuenta de Google conectada! La sincronización automática en la nube ya está activa.'
+                      );
+                    }
+                  } catch (err: unknown) {
+                    const code =
+                      typeof err === 'object' && err !== null && 'code' in err
+                        ? String((err as { code?: string }).code || '')
+                        : '';
+                    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+                      setErrorMsg('Se cerró la ventana de Google antes de terminar el inicio de sesión.');
+                    } else if (code === 'auth/unauthorized-domain') {
+                      setErrorMsg(
+                        'Este dominio aún no está autorizado en Firebase Authentication (auth/unauthorized-domain).'
+                      );
+                    } else if (code === 'auth/network-request-failed') {
+                      setErrorMsg('Sin conexión estable para conectar con Google. Revisa tu Wi-Fi o datos.');
+                    } else {
+                      setErrorMsg(
+                        `No se pudo completar el inicio de sesión con Google${code ? ` (${code})` : ''}. Inténtalo de nuevo.`
+                      );
+                    }
+                    setIsGoogleBusy(false);
+                  } finally {
+                    if (!isNativeApk) {
+                      setIsGoogleBusy(false);
+                    }
+                  }
+                }}
+                disabled={isGoogleBusy}
+                className={`min-h-[46px] px-5 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm flex items-center gap-2 shadow-lg transition-colors whitespace-nowrap shrink-0 ${
+                  isTvMode
+                    ? 'bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200'
+                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                }`}
+              >
+                {isGoogleBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
+                <span>
+                  {isGoogleBusy ? 'Conectando...' : 'Iniciar Sesión con Google y Sincronizar'}
+                </span>
+              </button>
+            </>
           )}
 
           <button

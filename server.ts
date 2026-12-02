@@ -5796,6 +5796,174 @@ Reglas:
     });
   });
 
+  // =========================================================================
+  // EPHEMERAL ONE-TIME TV QR PAIRING (Fire TV Stick <-> Phone Google Sign-In)
+  // Zero disk storage · 5-minute TTL · Constant-time pollToken · Single-use
+  // =========================================================================
+  interface TvAuthSession {
+    code: string;
+    pollToken: string;
+    createdAt: number;
+    expiresAt: number;
+    status: 'pending' | 'approved';
+    idToken?: string | null;
+    accessToken?: string | null;
+    displayName?: string | null;
+    email?: string | null;
+  }
+
+  const tvAuthSessions = new Map<string, TvAuthSession>();
+  const TV_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  const pruneExpiredTvAuthSessions = () => {
+    const now = Date.now();
+    for (const [k, s] of tvAuthSessions.entries()) {
+      if (s.expiresAt <= now) {
+        tvAuthSessions.delete(k);
+      }
+    }
+  };
+
+  const generateTvCode = (): string => {
+    const bytes = crypto.randomBytes(6);
+    let out = '';
+    for (let i = 0; i < 6; i++) {
+      out += TV_CODE_ALPHABET[bytes[i] % TV_CODE_ALPHABET.length];
+    }
+    return out;
+  };
+
+  app.post('/api/tv-auth/session', (_req: Request, res: Response) => {
+    pruneExpiredTvAuthSessions();
+    if (tvAuthSessions.size >= 200) {
+      const oldestKey = tvAuthSessions.keys().next().value;
+      if (oldestKey) tvAuthSessions.delete(oldestKey);
+    }
+
+    let code = generateTvCode();
+    let attempts = 0;
+    while (tvAuthSessions.has(code) && attempts < 10) {
+      code = generateTvCode();
+      attempts += 1;
+    }
+
+    const pollToken = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + 5 * 60 * 1000;
+
+    tvAuthSessions.set(code, {
+      code,
+      pollToken,
+      createdAt: now,
+      expiresAt,
+      status: 'pending'
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ code, pollToken, expiresAt });
+  });
+
+  app.post('/api/tv-auth/session/:code/approve', (req: Request, res: Response) => {
+    pruneExpiredTvAuthSessions();
+    const rawCode = String(req.params.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (rawCode.length !== 6) {
+      res.status(400).json({ error: 'Código de TV inválido.' });
+      return;
+    }
+
+    const session = tvAuthSessions.get(rawCode);
+    if (!session || session.expiresAt <= Date.now()) {
+      tvAuthSessions.delete(rawCode);
+      res.status(404).json({ error: 'El código QR expiró. Genera uno nuevo en tu Fire Stick.' });
+      return;
+    }
+
+    if (session.status === 'approved') {
+      res.status(409).json({ error: 'Este código ya fue utilizado.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      idToken?: unknown;
+      accessToken?: unknown;
+      displayName?: unknown;
+      email?: unknown;
+    };
+    const idToken =
+      typeof body.idToken === 'string' && body.idToken.length >= 20 && body.idToken.length <= 8192
+        ? body.idToken
+        : null;
+    const accessToken =
+      typeof body.accessToken === 'string' &&
+      body.accessToken.length >= 20 &&
+      body.accessToken.length <= 8192
+        ? body.accessToken
+        : null;
+
+    if (!idToken && !accessToken) {
+      res.status(400).json({ error: 'No se recibió una credencial válida de Google.' });
+      return;
+    }
+
+    session.status = 'approved';
+    session.idToken = idToken;
+    session.accessToken = accessToken;
+    session.displayName =
+      typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : null;
+    session.email = typeof body.email === 'string' ? body.email.trim().slice(0, 120) : null;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/tv-auth/session/:code', (req: Request, res: Response) => {
+    pruneExpiredTvAuthSessions();
+    const rawCode = String(req.params.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    const pollToken = typeof req.query.pollToken === 'string' ? req.query.pollToken.trim() : '';
+
+    if (rawCode.length !== 6 || pollToken.length !== 64) {
+      res.status(400).json({ status: 'invalid' });
+      return;
+    }
+
+    const session = tvAuthSessions.get(rawCode);
+    if (!session || session.expiresAt <= Date.now()) {
+      tvAuthSessions.delete(rawCode);
+      res.status(404).json({ status: 'expired' });
+      return;
+    }
+
+    const a = Buffer.from(session.pollToken, 'utf8');
+    const b = Buffer.from(pollToken, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(403).json({ status: 'forbidden' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    if (session.status !== 'approved') {
+      res.json({ status: 'pending', expiresAt: session.expiresAt });
+      return;
+    }
+
+    // Single-use: immediately wipe credentials from server memory once claimed by the TV
+    const payload = {
+      status: 'approved' as const,
+      idToken: session.idToken || null,
+      accessToken: session.accessToken || null,
+      displayName: session.displayName || null,
+      email: session.email || null
+    };
+    tvAuthSessions.delete(rawCode);
+    res.json(payload);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },

@@ -367,10 +367,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
               {lists.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onDeleteList(activeList.id);
-                    setSelectedListId(CONTINUE_WATCHING_TAB_ID);
-                  }}
+                  onClick={() => onDeleteList(activeList.id)}
                   className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-800 hover:border-rose-800/60 text-xs text-slate-400 hover:text-rose-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

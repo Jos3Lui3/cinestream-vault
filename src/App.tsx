@@ -20,6 +20,7 @@ import {
   Settings,
   Sparkles,
   Star,
+  Trash2,
   Trophy,
   Tv,
   User,
@@ -60,6 +61,8 @@ import { ProfileLockModal } from './components/ProfileLockModal';
 import { PaginatedSwimlaneRow } from './components/PaginatedSwimlaneRow';
 import { ActiveHomeCategory, CategoryCatalogView } from './components/CategoryCatalogView';
 import { SagasHubView } from './components/SagasHubView';
+import { TvNavigationRail, TvNavSection } from './components/TvNavigationRail';
+import { TvQrDisplayModal, TvQrPhoneApproveModal } from './components/TvQrAuthModal';
 import {
   countSagaEntries,
   getSagaAverageRating,
@@ -463,32 +466,39 @@ export default function App() {
     };
   });
 
+  const detectHardwareFireTv = (): boolean => {
+    if (typeof window !== 'undefined') {
+      if (window.CineStreamNative?.isFireTv?.()) return true;
+      if (window.__CINESTREAM_NATIVE_ANDROID__?.isFireTv) return true;
+    }
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+    return ua.includes('aft') || ua.includes('firetv') || ua.includes('silk');
+  };
+
+  const [isHardwareFireTv, setIsHardwareFireTv] = useState<boolean>(() => detectHardwareFireTv());
   const [currentPlatform, setCurrentPlatform] = useState<
     'Fire Stick TV' | 'Android' | 'Web Desktop'
   >(() => {
-    const ua = navigator.userAgent.toLowerCase();
-    if (ua.includes('aft') || ua.includes('firetv') || ua.includes('silk')) {
+    if (detectHardwareFireTv()) {
       return 'Fire Stick TV';
     }
+    const ua = navigator.userAgent.toLowerCase();
     if (ua.includes('android')) {
       return 'Android';
     }
     return 'Web Desktop';
   });
   const [currentDeviceName, setCurrentDeviceName] = useState<string>(() => {
-    const ua = navigator.userAgent.toLowerCase();
-    if (ua.includes('aft') || ua.includes('firetv') || ua.includes('silk')) {
+    if (detectHardwareFireTv()) {
       return 'Fire TV Stick 4K Max (Sala)';
     }
+    const ua = navigator.userAgent.toLowerCase();
     if (ua.includes('android')) {
       return 'Firefox Android (Anti-Ad)';
     }
     return 'Firefox Desktop Principal';
   });
-  const [isTvMode, setIsTvMode] = useState<boolean>(() => {
-    const ua = navigator.userAgent.toLowerCase();
-    return ua.includes('aft') || ua.includes('firetv') || ua.includes('silk');
-  });
+  const [isTvMode, setIsTvMode] = useState<boolean>(() => detectHardwareFireTv());
 
   // Catalog Filters for Trending Explorer Tab
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
@@ -504,9 +514,20 @@ export default function App() {
     item: MediaItem;
     season?: number;
     episode?: number;
+    startFromZero?: boolean;
   } | null>(null);
   const [isImdbModalOpen, setIsImdbModalOpen] = useState<boolean>(false);
   const [isLegalModalOpen, setIsLegalModalOpen] = useState<boolean>(false);
+  const [isTvQrModalOpen, setIsTvQrModalOpen] = useState<boolean>(false);
+  const [phoneTvLinkCode, setPhoneTvLinkCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const code = new URLSearchParams(window.location.search).get('tvLink')?.trim().toUpperCase();
+      return code && /^[A-Z0-9]{4,10}$/.test(code) ? code : null;
+    } catch {
+      return null;
+    }
+  });
   const [quickActionsItem, setQuickActionsItem] = useState<MediaItem | null>(null);
   const [selectedPerson, setSelectedPerson] = useState<{
     name: string;
@@ -569,6 +590,12 @@ export default function App() {
     open: boolean;
     initialSagaId?: string | null;
   }>({ open: false, initialSagaId: null });
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
   // Real-Time Firebase Cloud Sync State (Auth + Firestore)
   const [cloudUser, setCloudUser] = useState<CloudUserSummary | null>(null);
   const cloudUserRef = useRef<CloudUserSummary | null>(null);
@@ -1016,7 +1043,32 @@ export default function App() {
     setActiveTab('explore');
   }, []);
 
+  const closePhoneTvLinkModal = useCallback(() => {
+    setPhoneTvLinkCode(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('tvLink=')) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('tvLink');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch {
+        // Ignore history error
+      }
+    }
+  }, []);
+
   const handleTvBackAction = useCallback((): boolean => {
+    if (phoneTvLinkCode) {
+      closePhoneTvLinkModal();
+      return true;
+    }
+    if (pendingConfirm) {
+      setPendingConfirm(null);
+      return true;
+    }
+    if (isTvQrModalOpen) {
+      setIsTvQrModalOpen(false);
+      return true;
+    }
     if (pendingUnlockProfileId) {
       if (!isInitialProfileLock) {
         setPendingUnlockProfileId(null);
@@ -1062,6 +1114,10 @@ export default function App() {
     }
     return false;
   }, [
+    phoneTvLinkCode,
+    closePhoneTvLinkModal,
+    pendingConfirm,
+    isTvQrModalOpen,
     pendingUnlockProfileId,
     isInitialProfileLock,
     quickActionsItem,
@@ -1075,9 +1131,42 @@ export default function App() {
     activeTab
   ]);
 
+  const handleTvMenuAction = useCallback(
+    (focusedEl: HTMLElement | null): boolean => {
+      if (!focusedEl) return false;
+      const imdbId = focusedEl.closest<HTMLElement>('[data-tv-imdb-id]')?.dataset.tvImdbId;
+      if (!imdbId) return false;
+      const fromCatalog = catalog.find(i => i.imdbId === imdbId);
+      if (fromCatalog) {
+        setQuickActionsItem(fromCatalog);
+        return true;
+      }
+      const prog = accountRef.current.watchProgress?.[imdbId];
+      if (prog) {
+        setQuickActionsItem({
+          imdbId: prog.imdbId,
+          title: prog.title,
+          type: prog.type,
+          year: prog.year || '2024',
+          imdbRating: prog.imdbRating || '8.2',
+          genres: [prog.type === 'series' ? 'Serie TV' : 'Película'],
+          runtime: prog.type === 'series' ? '48m / ep' : '2h 10m',
+          synopsis: `Progreso guardado en ${prog.deviceLabel}.`,
+          cast: 'Catálogo IMDb',
+          posterUrl: prog.posterUrl,
+          accentTone: 'amber'
+        });
+        return true;
+      }
+      return false;
+    },
+    [catalog]
+  );
+
   useTvDpadNavigation({
     enabled: true,
-    onBack: handleTvBackAction
+    onBack: handleTvBackAction,
+    onMenu: handleTvMenuAction
   });
 
   // Zero-Knowledge E2EE Session State (secret stays strictly in React memory, NEVER in storage)
@@ -1118,8 +1207,11 @@ export default function App() {
   useEffect(() => {
     const applyNativeBridge = () => {
       const bridge = window.__CINESTREAM_NATIVE_ANDROID__;
-      if (!bridge?.isNativeApp) return;
-      if (bridge.isFireTv) {
+      const isNative = Boolean(bridge?.isNativeApp || window.CineStreamNative?.isNativeApp?.());
+      if (!isNative) return;
+      const isFire = Boolean(bridge?.isFireTv || window.CineStreamNative?.isFireTv?.());
+      if (isFire) {
+        setIsHardwareFireTv(true);
         setIsTvMode(true);
         setCurrentPlatform('Fire Stick TV');
         setCurrentDeviceName('Fire TV Stick (APK Nativa)');
@@ -1746,9 +1838,22 @@ export default function App() {
     return existingCache;
   };
 
-  const handleToggleItemInList = (listId: string, imdbId: string) => {
-    const nextCache = ensureMediaCachedForLists(account, imdbId);
-    const nextLists = account.customLists.map(list => {
+  const resolveMediaTitle = (imdbId: string): string => {
+    const current = accountRef.current;
+    return (
+      current.watchProgress?.[imdbId]?.title ||
+      catalog.find(i => i.imdbId === imdbId)?.title ||
+      (quickActionsItem?.imdbId === imdbId ? quickActionsItem.title : undefined) ||
+      (selectedDetailItem?.imdbId === imdbId ? selectedDetailItem.title : undefined) ||
+      (activePlayerItem?.item.imdbId === imdbId ? activePlayerItem.item.title : undefined) ||
+      'este título'
+    );
+  };
+
+  const executeToggleItemInList = (listId: string, imdbId: string) => {
+    const current = accountRef.current;
+    const nextCache = ensureMediaCachedForLists(current, imdbId);
+    const nextLists = current.customLists.map(list => {
       if (list.id !== listId) return list;
       const exists = list.itemIds.includes(imdbId);
       const nextIds = exists
@@ -1762,14 +1867,34 @@ export default function App() {
     });
 
     pushAccountSync({
-      ...account,
+      ...current,
       customMediaCache: nextCache,
       customLists: nextLists,
       updatedAt: new Date().toISOString()
     });
   };
 
+  const handleToggleItemInList = (listId: string, imdbId: string) => {
+    const current = accountRef.current;
+    const targetList = current.customLists.find(list => list.id === listId);
+    if (!targetList) return;
+
+    if (targetList.itemIds.includes(imdbId)) {
+      const title = resolveMediaTitle(imdbId);
+      setPendingConfirm({
+        title: `¿Quitar de «${targetList.name}»?`,
+        message: `¿Seguro que quieres quitar «${title}» de tu lista «${targetList.name}»?`,
+        confirmLabel: 'Sí, quitar',
+        onConfirm: () => executeToggleItemInList(listId, imdbId)
+      });
+      return;
+    }
+
+    executeToggleItemInList(listId, imdbId);
+  };
+
   const handleCreateCustomList = (name: string, description: string) => {
+    const current = accountRef.current;
     const newList: CustomList = {
       id: `list-${Date.now()}`,
       name,
@@ -1779,34 +1904,56 @@ export default function App() {
       updatedAt: new Date().toISOString()
     };
     pushAccountSync({
-      ...account,
-      customLists: [...account.customLists, newList],
+      ...current,
+      customLists: [...current.customLists, newList],
       updatedAt: new Date().toISOString()
     });
   };
 
   const handleDeleteCustomList = (listId: string) => {
-    pushAccountSync({
-      ...account,
-      customLists: account.customLists.filter(l => l.id !== listId),
-      updatedAt: new Date().toISOString()
+    const current = accountRef.current;
+    const targetList = current.customLists.find(l => l.id === listId);
+    if (!targetList) return;
+    setPendingConfirm({
+      title: `¿Eliminar la lista «${targetList.name}»?`,
+      message: `Esta lista tiene ${targetList.itemIds.length} título(s) guardado(s). Si la eliminas no podrás recuperarla.`,
+      confirmLabel: 'Sí, eliminar lista',
+      onConfirm: () => {
+        const latest = accountRef.current;
+        pushAccountSync({
+          ...latest,
+          customLists: latest.customLists.filter(l => l.id !== listId),
+          updatedAt: new Date().toISOString()
+        });
+      }
     });
   };
 
   const handleClearCustomList = (listId: string) => {
-    const nextLists = account.customLists.map(list =>
-      list.id === listId
-        ? { ...list, itemIds: [], updatedAt: new Date().toISOString() }
-        : list
-    );
-    pushAccountSync({
-      ...account,
-      customLists: nextLists,
-      updatedAt: new Date().toISOString()
+    const current = accountRef.current;
+    const targetList = current.customLists.find(l => l.id === listId);
+    if (!targetList) return;
+    setPendingConfirm({
+      title: `¿Vaciar «${targetList.name}»?`,
+      message: `Se quitarán los ${targetList.itemIds.length} título(s) de la lista «${targetList.name}».`,
+      confirmLabel: 'Sí, vaciar',
+      onConfirm: () => {
+        const latest = accountRef.current;
+        const nextLists = latest.customLists.map(list =>
+          list.id === listId
+            ? { ...list, itemIds: [], updatedAt: new Date().toISOString() }
+            : list
+        );
+        pushAccountSync({
+          ...latest,
+          customLists: nextLists,
+          updatedAt: new Date().toISOString()
+        });
+      }
     });
   };
 
-  const handleRemoveFromContinueWatching = (imdbId: string) => {
+  const executeRemoveFromContinueWatching = (imdbId: string) => {
     recentlyDeletedWatchIdsRef.current.set(imdbId, Date.now());
     prevCloudWatchIdsRef.current.delete(imdbId);
 
@@ -1831,6 +1978,21 @@ export default function App() {
       ...current,
       watchProgress: nextProgress,
       updatedAt: new Date().toISOString()
+    });
+  };
+
+  const handleRemoveFromContinueWatching = (imdbId: string) => {
+    const title = resolveMediaTitle(imdbId);
+    const prog = accountRef.current.watchProgress?.[imdbId];
+    const epTag =
+      prog?.type === 'series' && prog.season && prog.episode
+        ? ` (T${prog.season}E${prog.episode})`
+        : '';
+    setPendingConfirm({
+      title: '¿Quitar de Continuar Viendo?',
+      message: `¿Seguro que quieres quitar «${title}»${epTag} de Continuar Viendo? También se borrará el minuto donde te quedaste.`,
+      confirmLabel: 'Sí, quitar',
+      onConfirm: () => executeRemoveFromContinueWatching(imdbId)
     });
   };
 
@@ -2160,14 +2322,54 @@ export default function App() {
     setQuickActionsItem(item);
   }, []);
 
+  const activeTvRailSection: TvNavSection =
+    activeTab === 'explore' && activeSagasView.open ? 'sagas' : activeTab;
+
+  const handleSelectTvRailSection = (section: TvNavSection) => {
+    if (section === 'search') {
+      setIsImdbModalOpen(true);
+      return;
+    }
+    if (section === 'sagas') {
+      openSagasSection(null);
+      return;
+    }
+    if (section === 'settings') {
+      openSettingsSection('general');
+      return;
+    }
+    if (section === 'explore') {
+      setActiveHomeCategory(null);
+      setActiveSagasView({ open: false, initialSagaId: null });
+    }
+    if (section === 'lists') {
+      setListsInitialSection('continue');
+    }
+    setActiveTab(section);
+  };
+
   return (
     <div
       data-tv-mode={isTvMode ? 'true' : 'false'}
-      className={`min-h-screen bg-[#07080C] text-slate-100 flex flex-col pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12 ${
-        isTvMode ? 'text-[105%]' : ''
+      className={`min-h-screen bg-[#07080C] text-slate-100 flex flex-col ${
+        isTvMode ? 'pb-12 text-[105%]' : 'pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12'
       }`}
     >
-      {/* Top Bar Contract: Strict 1-row, 3-zone header separated by gap-8 */}
+      {/* Netflix / Prime Video-Style Vertical Rail for Amazon Fire TV Stick */}
+      {isTvMode && (
+        <TvNavigationRail
+          activeSection={activeTvRailSection}
+          activeProfileName={activeProfile?.name || 'Principal'}
+          cloudUser={cloudUser}
+          onSelectSection={handleSelectTvRailSection}
+          onOpenQrLink={() => setIsTvQrModalOpen(true)}
+          onExitTvMode={() => setIsTvMode(false)}
+          showExitTvModeButton={!isHardwareFireTv}
+        />
+      )}
+
+      {/* Top Bar Contract (Mobile & Desktop — hidden in clean Fire TV Mode) */}
+      {!isTvMode && (
       <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80">
         {/* Zone 1: Single text element Brand wordmark */}
         <a
@@ -2232,10 +2434,18 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 flex flex-col gap-8">
-        {/* Compact Status & PWA Toolbar */}
+      <main
+        className={
+          isTvMode
+            ? 'flex-1 w-full pl-[236px] pr-8 py-6 flex flex-col gap-8'
+            : 'flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 flex flex-col gap-8'
+        }
+      >
+        {/* Compact Status & PWA Toolbar (Hidden in clean Fire TV Mode) */}
+        {!isTvMode && (
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/60 text-xs text-slate-400">
           <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
             <span>{t.statusBar.elSitio}</span>
@@ -2348,6 +2558,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        )}
 
         {/* RECEIVED "VER EN MI TV / FIRE STICK" CAST QUEUE BANNER */}
         {account.tvCastQueue && (
@@ -2570,7 +2781,9 @@ export default function App() {
                     {t.home.continueWatching}
                   </h2>
                   <span className="text-xs text-slate-400 font-mono tabular-nums">
-                    Sincronizado con Fire Stick y Android
+                    {isTvMode
+                      ? 'Pulsa OK para continuar, reiniciar o quitar'
+                      : 'Sincronizado con Fire Stick y Android'}
                   </span>
                 </div>
 
@@ -2598,15 +2811,20 @@ export default function App() {
                     return (
                       <LongPressCard
                         key={entry.imdbId}
-                        ariaLabel={`${entry.title} — mantén presionado para opciones`}
+                        tvImdbId={entry.imdbId}
+                        ariaLabel={`${entry.title} — ${isTvMode ? 'pulsa OK para opciones' : 'mantén presionado para opciones'}`}
                         className="group relative w-[250px] sm:w-[290px] aspect-video rounded-2xl overflow-hidden border border-white/10 hover:border-amber-400/70 bg-[#12151F] shrink-0 shadow-lg focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
-                        onClick={() =>
-                          setActivePlayerItem({
-                            item: catalogMatch,
-                            season: entry.season,
-                            episode: entry.episode
-                          })
-                        }
+                        onClick={() => {
+                          if (isTvMode) {
+                            setQuickActionsItem(catalogMatch);
+                          } else {
+                            setActivePlayerItem({
+                              item: catalogMatch,
+                              season: entry.season,
+                              episode: entry.episode
+                            });
+                          }
+                        }}
                         onLongPress={() => setQuickActionsItem(catalogMatch)}
                       >
                         <img
@@ -2627,46 +2845,49 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* Top-Left Quick Actions + Direct 1-Tap Remove from Continue Watching */}
-                        <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setQuickActionsItem(catalogMatch);
-                            }}
-                            title="Agregar a lista o más opciones"
-                            aria-label={`Opciones para ${entry.title}`}
-                            className="w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
-                          >
-                            <MoreVertical className="w-4 h-4 text-amber-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              handleRemoveFromContinueWatching(entry.imdbId);
-                            }}
-                            title="Quitar de Continuar Viendo"
-                            aria-label={`Quitar ${entry.title} de Continuar Viendo`}
-                            className="w-8 h-8 rounded-full bg-black/70 hover:bg-rose-950/90 text-slate-200 hover:text-rose-200 border border-white/15 flex items-center justify-center"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {/* Mobile/Desktop Corner Quick Actions (Hidden in Fire TV Mode so D-pad stays clean) */}
+                        {!isTvMode && (
+                          <>
+                            <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setQuickActionsItem(catalogMatch);
+                                }}
+                                title="Agregar a lista o más opciones"
+                                aria-label={`Opciones para ${entry.title}`}
+                                className="w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
+                              >
+                                <MoreVertical className="w-4 h-4 text-amber-400" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  handleRemoveFromContinueWatching(entry.imdbId);
+                                }}
+                                title="Quitar de Continuar Viendo"
+                                aria-label={`Quitar ${entry.title} de Continuar Viendo`}
+                                className="w-8 h-8 rounded-full bg-black/70 hover:bg-rose-950/90 text-slate-200 hover:text-rose-200 border border-white/15 flex items-center justify-center"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
 
-                        {/* Top-Right Info Button to open IMDb Detail & Reviews */}
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            setSelectedDetailItem(catalogMatch);
-                          }}
-                          title="Ver ficha y reseñas IMDb"
-                          className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
-                        >
-                          <Info className="w-4 h-4 text-amber-400" />
-                        </button>
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setSelectedDetailItem(catalogMatch);
+                              }}
+                              title="Ver ficha y reseñas IMDb"
+                              className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
+                            >
+                              <Info className="w-4 h-4 text-amber-400" />
+                            </button>
+                          </>
+                        )}
 
                         {/* Bottom-Left Title + Episode Label (like "Bleach · S2E1" in Screenshot 1) */}
                         <div className="absolute bottom-3 left-3.5 right-3.5 z-10 flex items-center justify-between gap-2">
@@ -3264,6 +3485,7 @@ export default function App() {
               {filteredCatalog.map(item => (
                 <LongPressCard
                   key={item.imdbId}
+                  tvImdbId={item.imdbId}
                   ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
                   onClick={() => setSelectedDetailItem(item)}
                   onLongPress={() => setQuickActionsItem(item)}
@@ -3459,6 +3681,7 @@ export default function App() {
                 includeCollections: true
               });
             }}
+            onOpenTvQrAuth={() => setIsTvQrModalOpen(true)}
             profiles={profilesStore.profiles}
             activeProfileId={profilesStore.activeProfileId}
             onSwitchProfile={handleRequestSwitchProfile}
@@ -3476,7 +3699,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Quiet Editorial Footer */}
+      {/* Quiet Editorial Footer (Hidden in clean Fire TV Mode) */}
+      {!isTvMode && (
       <footer className="max-w-7xl w-full mx-auto px-6 pt-12 pb-6 mt-12 border-t border-slate-800/60 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
         <span>
           {t.footer.tagline} ({activeDomain})
@@ -3508,8 +3732,10 @@ export default function App() {
           </button>
         </div>
       </footer>
+      )}
 
-      {/* Mobile & Android Fixed Bottom Navigation Bar (< md:) */}
+      {/* Mobile & Android Fixed Bottom Navigation Bar (< md:, hidden in Fire TV Mode) */}
+      {!isTvMode && (
       <nav
         aria-label="Navegación móvil"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 items-center min-h-[4rem] pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] px-1"
@@ -3554,6 +3780,7 @@ export default function App() {
           );
         })}
       </nav>
+      )}
 
       {/* IMDb Detail Sheet Modal (Synopsis, Trailer, Gallery, IMDb Rating, Episodes, Reviews & Similar) */}
       {selectedDetailItem && (
@@ -3619,8 +3846,49 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Active VidSrc Cinema Player Modal (with Subtitles & Translation) */}
-      {activePlayerItem && (
+      {activePlayerItem && (() => {
+        const savedProg = account.watchProgress[activePlayerItem.item.imdbId];
+        const requestedSeason = activePlayerItem.season;
+        const requestedEpisode = activePlayerItem.episode;
+        const isDifferentEpisode =
+          activePlayerItem.item.type === 'series' &&
+          savedProg &&
+          ((requestedSeason !== undefined && savedProg.season !== requestedSeason) ||
+            (requestedEpisode !== undefined && savedProg.episode !== requestedEpisode));
+        const isAlreadyCompleted = Boolean(savedProg && savedProg.progressPercent >= 95);
+        const usableElapsed =
+          activePlayerItem.startFromZero || !savedProg || isDifferentEpisode || isAlreadyCompleted
+            ? 0
+            : Math.max(0, savedProg.elapsedSeconds || 0);
+        const computedInitialProgress: WatchProgressEntry | undefined =
+          requestedSeason !== undefined || requestedEpisode !== undefined
+            ? {
+                imdbId: activePlayerItem.item.imdbId,
+                title: activePlayerItem.item.title,
+                type: activePlayerItem.item.type,
+                season: requestedSeason ?? savedProg?.season ?? 1,
+                episode: requestedEpisode ?? savedProg?.episode ?? 1,
+                episodeTitle: isDifferentEpisode ? undefined : savedProg?.episodeTitle,
+                progressPercent: usableElapsed > 0 ? savedProg?.progressPercent || 0 : 0,
+                elapsedSeconds: usableElapsed,
+                durationSeconds: savedProg?.durationSeconds || 3600,
+                updatedAt: savedProg?.updatedAt || new Date().toISOString(),
+                deviceLabel: savedProg?.deviceLabel || currentDeviceName,
+                posterUrl: activePlayerItem.item.posterUrl,
+                year: activePlayerItem.item.year,
+                imdbRating: activePlayerItem.item.imdbRating
+              }
+            : savedProg
+              ? {
+                  ...savedProg,
+                  elapsedSeconds: usableElapsed,
+                  progressPercent: usableElapsed > 0 ? savedProg.progressPercent : 0
+                }
+              : undefined;
+
+        return (
         <CinemaPlayerModal
+          key={`${activePlayerItem.item.imdbId}-${requestedSeason ?? 's'}-${requestedEpisode ?? 'e'}-${activePlayerItem.startFromZero ? '0' : 'r'}`}
           item={activePlayerItem.item}
           activeDomain={activeDomain}
           mirrors={mirrors}
@@ -3628,25 +3896,9 @@ export default function App() {
           defaultSubtitleLang={uiPrefs.subtitleLanguage}
           defaultDsLang={uiPrefs.subtitleDsLang}
           defaultSubFontSize={uiPrefs.subtitleFontSize}
-          initialProgress={
-            activePlayerItem.season || activePlayerItem.episode
-              ? {
-                  ...(account.watchProgress[activePlayerItem.item.imdbId] || {
-                    imdbId: activePlayerItem.item.imdbId,
-                    title: activePlayerItem.item.title,
-                    type: activePlayerItem.item.type,
-                    progressPercent: 10,
-                    elapsedSeconds: 180,
-                    durationSeconds: 3600,
-                    updatedAt: new Date().toISOString(),
-                    deviceLabel: currentDeviceName
-                  }),
-                  season: activePlayerItem.season,
-                  episode: activePlayerItem.episode
-                }
-              : account.watchProgress[activePlayerItem.item.imdbId]
-          }
+          initialProgress={computedInitialProgress}
           deviceLabel={currentDeviceName}
+          isTvMode={isTvMode}
           onClose={() => setActivePlayerItem(null)}
           onChangeDomain={handleSelectDomain}
           onAutoRotateDomain={handleProbeAllDomains}
@@ -3679,7 +3931,8 @@ export default function App() {
           }}
           onRegisterCatalogItems={handleBatchRegisterCatalogItems}
         />
-      )}
+        );
+      })()}
 
       {/* Direct IMDb Link & Live Search Modal */}
       {isImdbModalOpen && (
@@ -3697,19 +3950,39 @@ export default function App() {
           }}
         />
       )}
-      {/* Long-Press / Right-Click Quick Actions Sheet (Add/Remove Lists, Send to TV & Remove from Continue Watching) */}
+      {/* Long-Press / Right-Click / Fire TV Menu Quick Actions Sheet */}
       {quickActionsItem && (
         <MediaQuickActionsSheet
           item={quickActionsItem}
           lists={account.customLists}
           watchProgress={account.watchProgress[quickActionsItem.imdbId]}
+          isTvMode={isTvMode}
           onClose={() => setQuickActionsItem(null)}
           onPlay={(item, season, episode) => setActivePlayerItem({ item, season, episode })}
+          onPlayFromStart={(item, season, episode) =>
+            setActivePlayerItem({ item, season, episode, startFromZero: true })
+          }
           onOpenDetails={item => setSelectedDetailItem(item)}
           onToggleItemInList={handleToggleItemInList}
           onCreateListAndAdd={handleCreateListAndAdd}
           onRemoveFromContinueWatching={handleRemoveFromContinueWatching}
           onSendToTv={handleSendToTv}
+        />
+      )}
+
+      {/* Fire TV Stick QR Code Google Linking Modal (Displayed on TV) */}
+      {isTvQrModalOpen && (
+        <TvQrDisplayModal
+          onClose={() => setIsTvQrModalOpen(false)}
+          onSuccess={() => setIsTvQrModalOpen(false)}
+        />
+      )}
+
+      {/* Phone Approval Modal when scanning Fire TV QR (`/?tvLink=CODE`) */}
+      {phoneTvLinkCode && (
+        <TvQrPhoneApproveModal
+          code={phoneTvLinkCode}
+          onClose={closePhoneTvLinkModal}
         />
       )}
 
@@ -3727,6 +4000,61 @@ export default function App() {
             />
           );
         })()}
+
+      {/* In-App Confirmation Modal for Destructive Actions (Continuar Viendo & Lists) */}
+      {pendingConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-modal-title"
+          onClick={() => setPendingConfirm(null)}
+          className="fixed inset-0 z-[120] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#121622] border border-slate-700/80 rounded-2xl p-5 shadow-2xl flex flex-col gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-400" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="confirm-modal-title"
+                  className="font-display text-base font-bold text-white leading-snug"
+                >
+                  {pendingConfirm.title}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+                  {pendingConfirm.message}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setPendingConfirm(null)}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs sm:text-sm font-semibold transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  action();
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-bold transition-colors"
+              >
+                {pendingConfirm.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -42,7 +42,24 @@ select:focus-visible,
 [data-tv-mode="true"] [tabindex]:focus {
   outline: 3px solid #FBBF24;
   outline-offset: 3px;
-  box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.25);
+  box-shadow: 0 0 0 7px rgba(245, 158, 11, 0.28);
+  position: relative;
+  z-index: 20;
+}
+
+[data-tv-mode="true"] .tv-focus-card {
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
+}
+
+[data-tv-mode="true"] .tv-focus-card:focus {
+  transform: scale(1.04);
+  outline: 3px solid #FBBF24;
+  outline-offset: 2px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 0 6px rgba(245, 158, 11, 0.32);
+}
+
+[data-tv-mode="true"] iframe {
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

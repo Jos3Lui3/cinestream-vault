@@ -301,6 +301,7 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
           {visibleItems.map(item => (
             <LongPressCard
               key={`${category}-${platform}-${item.imdbId}`}
+              tvImdbId={item.imdbId}
               ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
               onClick={() => onSelectMedia(item)}
               onLongPress={() => onOpenQuickActions(item)}
