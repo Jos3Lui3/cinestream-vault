@@ -142,6 +142,9 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [livePlayerStatus, setLivePlayerStatus] = useState<
     'idle' | 'playing' | 'paused' | 'completed' | 'seeked'
   >('idle');
+  const [hasReceivedPlayerEvent, setHasReceivedPlayerEvent] = useState<boolean>(false);
+  const [firstPlayHint, setFirstPlayHint] = useState<string | null>(null);
+  const [pulseVideoFrame, setPulseVideoFrame] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [dsLangPriority, setDsLangPriority] = useState<string>(defaultDsLang);
@@ -253,6 +256,12 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     Math.max(1, Math.round((elapsedSeconds / Math.max(1, durationSeconds)) * 100))
   );
 
+  useEffect(() => {
+    setHasReceivedPlayerEvent(false);
+    setLivePlayerStatus('idle');
+    setFirstPlayHint(null);
+  }, [embedUrl, iframeKey]);
+
   // Send official postMessage Player Controls command into El Sitio's native iframe
   const sendVidSrcCommand = (action: string, value?: number) => {
     const win = iframeRef.current?.contentWindow;
@@ -262,6 +271,61 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       payload.value = value;
     }
     win.postMessage(payload, '*');
+  };
+
+  // Start or resume playback from Mando Directo (including first-time launch via Native APK tap bridge)
+  const handleDirectPlayClick = () => {
+    setFirstPlayHint(null);
+    sendVidSrcCommand('play');
+
+    if (hasReceivedPlayerEvent) {
+      setLivePlayerStatus('playing');
+      setSubClockRunning(true);
+      return;
+    }
+
+    const triggerNativeCenterTap = () => {
+      const rect = iframeRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const vw = window.innerWidth || 1;
+      const vh = window.innerHeight || 1;
+      const xRatio = (rect.left + rect.width / 2) / vw;
+      const yRatio = (rect.top + rect.height / 2) / vh;
+      window.CineStreamNative?.tapViewportPoint?.(xRatio, yRatio);
+      // Follow up with postMessage play once El Sitio mounts the stream
+      setTimeout(() => sendVidSrcCommand('play'), 650);
+    };
+
+    if (typeof window !== 'undefined' && typeof window.CineStreamNative?.tapViewportPoint === 'function') {
+      const rect = iframeRef.current?.getBoundingClientRect();
+      const isFullyVisible =
+        rect && rect.top >= 0 && rect.bottom <= (window.innerHeight || 9999);
+      if (!isFullyVisible && playerContainerRef.current) {
+        playerContainerRef.current.scrollIntoView({ behavior: 'auto', block: 'center' });
+        setTimeout(triggerNativeCenterTap, 120);
+      } else {
+        triggerNativeCenterTap();
+      }
+      setLivePlayerStatus('playing');
+      setSubClockRunning(true);
+      return;
+    }
+
+    // Fallback for Web browsers or APK v1.0.2 (cross-origin iframes block JS clicks until first real tap)
+    setTimeout(() => sendVidSrcCommand('play'), 450);
+    playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setPulseVideoFrame(true);
+    setTimeout(() => setPulseVideoFrame(false), 1800);
+    const isOlderApk = Boolean(
+      typeof window !== 'undefined' &&
+        (window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp || window.CineStreamNative?.isNativeApp?.())
+    );
+    setFirstPlayHint(
+      isOlderApk
+        ? 'Toca el ▶ central una vez para arrancar (o actualiza al APK v1.0.3 para iniciar directo desde este botón).'
+        : 'Toca el ▶ central del video una sola vez para arrancar; luego Mando Directo controla todo.'
+    );
+    setTimeout(() => setFirstPlayHint(null), 5000);
   };
 
   // Persist watch progress automatically
@@ -318,6 +382,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
       const eventData = payload.data;
       if (!eventData || typeof eventData !== 'object') return;
+      setHasReceivedPlayerEvent(true);
+      setFirstPlayHint(null);
 
       const status = eventData.player_status as
         | 'playing'
@@ -754,9 +820,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         {/* 100% CLEAN, UNOBSTRUCTED NATIVE PLAYER OF EL SITIO (ZERO OVERLAYS BLOCKING TOUCHES!) */}
         <div
           ref={playerContainerRef}
-          className={`relative w-full bg-black rounded-xl overflow-hidden border border-slate-800 shadow-2xl ${
-            isTheaterFullscreen ? 'h-[85vh]' : 'aspect-video max-h-[75vh]'
-          }`}
+          className={`relative w-full bg-black rounded-xl overflow-hidden border shadow-2xl transition-all ${
+            pulseVideoFrame
+              ? 'border-amber-400 ring-2 ring-amber-400/60'
+              : 'border-slate-800'
+          } ${isTheaterFullscreen ? 'h-[85vh]' : 'aspect-video max-h-[75vh]'}`}
         >
           {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
             <iframe
@@ -809,11 +877,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => {
-                sendVidSrcCommand('play');
-                setLivePlayerStatus('playing');
-                setSubClockRunning(true);
-              }}
+              onClick={handleDirectPlayClick}
               className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -897,6 +961,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               )}
             </button>
           </div>
+          {firstPlayHint && (
+            <p className="w-full text-[11px] text-amber-300/95 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5">
+              {firstPlayHint}
+            </p>
+          )}
 
           {/* Right side: Speed, Native Subtitle Language (ds_lang) & Open in Firefox */}
           <div className="flex items-center gap-2 flex-wrap">

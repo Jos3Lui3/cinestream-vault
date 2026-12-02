@@ -7,9 +7,23 @@ on:
         description: 'URL publicada de La App (opcional, deja vacío para usar la predeterminada)'
         required: false
         default: 'https://ais-pre-3coe5ggx5anz2xueyjl6mt-468797739242.us-east5.run.app'
+  schedule:
+    # Refresca la caché de la firma cada 5 días para que nunca expire (no compila APK)
+    - cron: '0 6 */5 * *'
 
 jobs:
+  keep-signing-key-alive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refresh persistent APK signing key cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/cinestream-signing
+          key: cinestream-signing-keystore-v1
+
   build-apk:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,6 +34,63 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
+      - name: Cache persistent APK signing key (enables in-place updates)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/cinestream-signing
+          key: cinestream-signing-keystore-v1
+
+      - name: Prepare persistent APK signing keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ]; then
+            echo "Using permanent keystore from GitHub Secrets."
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-cinestream-vault}"
+            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+            echo "::add-mask::$SECRET_STORE_PASS"
+            echo "::add-mask::$KEY_PASS"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+              echo "SIGNING_STORE_PASSWORD=$SECRET_STORE_PASS"
+              echo "SIGNING_KEY_ALIAS=$KEY_ALIAS"
+              echo "SIGNING_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+          else
+            SIGN_DIR="$HOME/.android/cinestream-signing"
+            mkdir -p "$SIGN_DIR"
+            if [ ! -f "$SIGN_DIR/release.jks" ] || [ ! -f "$SIGN_DIR/pass.txt" ]; then
+              echo "Generating persistent 27-year signing keystore for future in-place APK updates..."
+              PASS="$(openssl rand -hex 24)"
+              printf '%s' "$PASS" > "$SIGN_DIR/pass.txt"
+              chmod 600 "$SIGN_DIR/pass.txt"
+              keytool -genkeypair -v \
+                -storetype PKCS12 \
+                -keystore "$SIGN_DIR/release.jks" \
+                -alias cinestream-vault \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass "$PASS" \
+                -keypass "$PASS" \
+                -dname "CN=CineStream Vault, OU=Personal, O=CineStream, C=US"
+            else
+              echo "Reusing cached persistent signing keystore (in-place update enabled)."
+            fi
+            PASS="$(cat "$SIGN_DIR/pass.txt")"
+            echo "::add-mask::$PASS"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$SIGN_DIR/release.jks"
+              echo "SIGNING_STORE_PASSWORD=$PASS"
+              echo "SIGNING_KEY_ALIAS=cinestream-vault"
+              echo "SIGNING_KEY_PASSWORD=$PASS"
+            } >> "$GITHUB_ENV"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

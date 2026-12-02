@@ -337,6 +337,19 @@ export async function upsertWatchProgressCloud(
   }
 }
 
+export async function deleteWatchProgressCloud(uid: string, imdbId: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(imdbId, 64);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/watchProgress/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'watchProgress', docId));
+    getSubSet(uid, 'watchProgress').delete(docId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function clearWatchProgressCloud(uid: string): Promise<void> {
   if (!knownCloudVaultUsers.has(uid)) return;
   const colPath = `users/${uid}/watchProgress`;

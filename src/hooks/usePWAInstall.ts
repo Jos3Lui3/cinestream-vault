@@ -20,6 +20,7 @@ declare global {
       isFireTv?: () => boolean;
       getAppVersion?: () => string;
       openServerUrlDialog?: () => void;
+      tapViewportPoint?: (xRatio: number, yRatio: number) => void;
     };
   }
 }

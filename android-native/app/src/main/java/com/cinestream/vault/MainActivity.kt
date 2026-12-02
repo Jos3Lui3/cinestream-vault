@@ -12,8 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -794,6 +796,28 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openServerUrlDialog() {
             showServerUrlDialog()
+        }
+
+        @JavascriptInterface
+        fun tapViewportPoint(xRatio: Float, yRatio: Float) {
+            runOnUiThread {
+                if (webView.width <= 0 || webView.height <= 0) return@runOnUiThread
+                val xPx = xRatio.coerceIn(0.05f, 0.95f) * webView.width
+                val yPx = yRatio.coerceIn(0.05f, 0.95f) * webView.height
+                val downTime = SystemClock.uptimeMillis()
+                val downEvent = MotionEvent.obtain(
+                    downTime, downTime, MotionEvent.ACTION_DOWN, xPx, yPx, 0
+                )
+                val upEvent = MotionEvent.obtain(
+                    downTime, downTime + 45L, MotionEvent.ACTION_UP, xPx, yPx, 0
+                )
+                webView.dispatchTouchEvent(downEvent)
+                webView.postDelayed({
+                    webView.dispatchTouchEvent(upEvent)
+                    downEvent.recycle()
+                    upEvent.recycle()
+                }, 45L)
+            }
         }
     }
 

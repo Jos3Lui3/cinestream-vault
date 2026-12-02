@@ -93,13 +93,20 @@ import {
   UserUiPreferences
 } from './utils/i18n';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  auth,
+  isInsideNativeAndroidApk,
+  pendingRedirectResultPromise,
+  signInWithGoogle,
+  signOutUser
+} from './firebase';
 import { CloudUserSummary } from './components/DeviceSyncView';
 import {
   clearCloudKnownCache,
   clearWatchProgressCloud,
   deleteCustomListCloud,
   deleteCustomSagaCloud,
+  deleteWatchProgressCloud,
   ensureParentUserVault,
   subscribeUserCloudVault,
   syncProfilesToCloud,
@@ -331,9 +338,7 @@ export default function App() {
           const explicitDeviceShield = localStorage.getItem(perDeviceShieldKey) as AdShieldMode | null;
           const ua = navigator.userAgent.toLowerCase();
           const hasNativeBlocker =
-            ua.includes('firefox') ||
-            ua.includes('fxios') ||
-            Boolean(window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp);
+            ua.includes('firefox') || ua.includes('fxios') || isInsideNativeAndroidApk();
           const effectiveShield: AdShieldMode =
             explicitDeviceShield === 'strict' ||
             explicitDeviceShield === 'proxy' ||
@@ -355,9 +360,7 @@ export default function App() {
     }
     const uaInit = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
     const defaultShieldForBrowser: AdShieldMode =
-      uaInit.includes('firefox') ||
-      uaInit.includes('fxios') ||
-      Boolean(typeof window !== 'undefined' && window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp)
+      uaInit.includes('firefox') || uaInit.includes('fxios') || isInsideNativeAndroidApk()
         ? 'firefox_native'
         : 'strict';
     return {
@@ -575,6 +578,9 @@ export default function App() {
   const [cloudError, setCloudError] = useState<string | null>(null);
   const isApplyingCloudSnapshotRef = useRef<boolean>(false);
   const prevCloudListIdsRef = useRef<Set<string>>(new Set());
+  const prevCloudWatchIdsRef = useRef<Set<string>>(new Set());
+  const hasAppliedFirstCloudWatchRef = useRef<boolean>(false);
+  const recentlyDeletedWatchIdsRef = useRef<Map<string, number>>(new Map());
 
   const [customSagas, setCustomSagas] = useState<MovieSaga[]>(() => loadCustomSagas());
   const customSagasRef = useRef<MovieSaga[]>(customSagas);
@@ -638,7 +644,14 @@ export default function App() {
         const includeCollections = opts?.includeCollections ?? true;
         if (includeCollections) {
           const progressEntries = Object.values(acc.watchProgress || {}).slice(0, 80);
+          const nextWatchIds = new Set<string>(progressEntries.map(e => e.imdbId));
           await Promise.all(progressEntries.map(entry => upsertWatchProgressCloud(uid, entry)));
+          for (const oldWatchId of Array.from(prevCloudWatchIdsRef.current)) {
+            if (!nextWatchIds.has(oldWatchId)) {
+              await deleteWatchProgressCloud(uid, oldWatchId);
+            }
+          }
+          prevCloudWatchIdsRef.current = nextWatchIds;
 
           const nextListIds = new Set<string>();
           for (const list of acc.customLists || []) {
@@ -688,6 +701,17 @@ export default function App() {
     let unsubCloud: (() => void) | null = null;
     let cancelled = false;
 
+    void pendingRedirectResultPromise.then(({ error }) => {
+      if (cancelled || !error) return;
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: string }).code || '')
+          : '';
+      setCloudError(
+        `No se pudo completar el inicio de sesión con Google${code ? ` (${code})` : ''}. Inténtalo de nuevo.`
+      );
+    });
+
     const unsubAuth = onAuthStateChanged(auth, async fbUser => {
       if (unsubCloud) {
         unsubCloud();
@@ -696,6 +720,9 @@ export default function App() {
 
       if (!fbUser) {
         clearCloudKnownCache();
+        prevCloudWatchIdsRef.current.clear();
+        hasAppliedFirstCloudWatchRef.current = false;
+        recentlyDeletedWatchIdsRef.current.clear();
         setCloudUser(null);
         cloudUserRef.current = null;
         setIsAuthReady(true);
@@ -803,12 +830,47 @@ export default function App() {
           onWatchProgressChanged: remoteMap => {
             isApplyingCloudSnapshotRef.current = true;
             try {
+              const nowMs = Date.now();
+              for (const [delId, deletedAt] of Array.from(
+                recentlyDeletedWatchIdsRef.current.entries()
+              )) {
+                if (nowMs - deletedAt > 15000) {
+                  recentlyDeletedWatchIdsRef.current.delete(delId);
+                }
+              }
+
+              const filteredRemote: Record<string, WatchProgressEntry> = {};
+              for (const [id, entry] of Object.entries(remoteMap)) {
+                if (!recentlyDeletedWatchIdsRef.current.has(id)) {
+                  filteredRemote[id] = entry;
+                }
+              }
+
+              const isFirstSnapshotForExistingVault =
+                Boolean(existingVault) && !hasAppliedFirstCloudWatchRef.current;
+              hasAppliedFirstCloudWatchRef.current = true;
+
               setAccount(prev => {
-                const merged = mergeWatchProgressMaps(prev.watchProgress, remoteMap);
-                const next = { ...prev, watchProgress: merged };
+                if (isFirstSnapshotForExistingVault) {
+                  const next = { ...prev, watchProgress: filteredRemote };
+                  accountRef.current = next;
+                  return next;
+                }
+                const base: Record<string, WatchProgressEntry> = { ...(prev.watchProgress || {}) };
+                for (const oldCloudId of Array.from(prevCloudWatchIdsRef.current)) {
+                  if (!filteredRemote[oldCloudId]) {
+                    delete base[oldCloudId];
+                  }
+                }
+                for (const delId of Array.from(recentlyDeletedWatchIdsRef.current.keys())) {
+                  delete base[delId];
+                }
+                const nextProgress = mergeWatchProgressMaps(base, filteredRemote);
+                const next = { ...prev, watchProgress: nextProgress };
                 accountRef.current = next;
                 return next;
               });
+              prevCloudWatchIdsRef.current = new Set(Object.keys(filteredRemote));
             } finally {
               setTimeout(() => {
                 isApplyingCloudSnapshotRef.current = false;
@@ -1115,6 +1177,31 @@ export default function App() {
       }
     };
     initDomains();
+  }, []);
+
+  // Ensure Native Android / Fire TV APK automatically uses Sin Sandbox mode unless user explicitly chose otherwise
+  useEffect(() => {
+    const applyNativeApkShieldDefault = () => {
+      if (!isInsideNativeAndroidApk()) return;
+      try {
+        const explicit = localStorage.getItem('cinestream_ad_shield_override_v1');
+        if (explicit === 'strict' || explicit === 'proxy' || explicit === 'firefox_native') {
+          return;
+        }
+      } catch {
+        // Ignore storage error
+      }
+      setAccount(prev => {
+        if (prev.adShieldLevel === 'firefox_native') return prev;
+        const next: UserVaultAccount = { ...prev, adShieldLevel: 'firefox_native' };
+        accountRef.current = next;
+        return next;
+      });
+    };
+    applyNativeApkShieldDefault();
+    window.addEventListener('cinestream:native-bridge-ready', applyNativeApkShieldDefault);
+    return () =>
+      window.removeEventListener('cinestream:native-bridge-ready', applyNativeApkShieldDefault);
   }, []);
 
   const touchDeviceInList = useCallback(
@@ -1500,10 +1587,11 @@ export default function App() {
   };
 
   const handleSaveWatchProgress = (entry: WatchProgressEntry) => {
+    const current = accountRef.current;
     const nextAccount: UserVaultAccount = {
-      ...account,
+      ...current,
       watchProgress: {
-        ...account.watchProgress,
+        ...current.watchProgress,
         [entry.imdbId]: entry
       },
       updatedAt: new Date().toISOString()
@@ -1514,8 +1602,9 @@ export default function App() {
   const handleSelectDomain = async (domain: string) => {
     setActiveDomain(domain);
     setMirrors(prev => prev.map(m => ({ ...m, isPrimary: m.domain === domain })));
+    const current = accountRef.current;
     const nextAccount: UserVaultAccount = {
-      ...account,
+      ...current,
       activeDomain: domain,
       updatedAt: new Date().toISOString()
     };
@@ -1533,8 +1622,9 @@ export default function App() {
 
   const handleToggleAutoUpdate = async (enabled: boolean) => {
     setAutoUpdateEnabled(enabled);
+    const current = accountRef.current;
     const nextAccount: UserVaultAccount = {
-      ...account,
+      ...current,
       autoSwitchDomain: enabled,
       updatedAt: new Date().toISOString()
     };
@@ -1595,8 +1685,9 @@ export default function App() {
     } catch {
       // Ignore storage error
     }
+    const current = accountRef.current;
     const nextAccount: UserVaultAccount = {
-      ...account,
+      ...current,
       adShieldLevel: level,
       updatedAt: new Date().toISOString()
     };
@@ -1716,10 +1807,28 @@ export default function App() {
   };
 
   const handleRemoveFromContinueWatching = (imdbId: string) => {
-    const nextProgress = { ...(account.watchProgress || {}) };
+    recentlyDeletedWatchIdsRef.current.set(imdbId, Date.now());
+    prevCloudWatchIdsRef.current.delete(imdbId);
+
+    const uid = cloudUserRef.current?.uid;
+    if (uid && cloudUserRef.current?.emailVerified) {
+      void deleteWatchProgressCloud(uid, imdbId).catch(() => {});
+    }
+
+    const current = accountRef.current;
+    const nextProgress = { ...(current.watchProgress || {}) };
     delete nextProgress[imdbId];
+    setProfilesStore(prev => ({
+      ...prev,
+      profiles: prev.profiles.map(p => {
+        if (p.id !== prev.activeProfileId || !p.watchProgress?.[imdbId]) return p;
+        const cleaned = { ...p.watchProgress };
+        delete cleaned[imdbId];
+        return { ...p, watchProgress: cleaned };
+      })
+    }));
     pushAccountSync({
-      ...account,
+      ...current,
       watchProgress: nextProgress,
       updatedAt: new Date().toISOString()
     });
@@ -1731,8 +1840,9 @@ export default function App() {
     episodeNum: number,
     forceWatched?: boolean
   ) => {
+    const current = accountRef.current;
     const epKey = `S${seasonNum}E${episodeNum}`;
-    const existing = account.watchedEpisodes?.[imdbId] || [];
+    const existing = current.watchedEpisodes?.[imdbId] || [];
     const already = existing.includes(epKey);
     const shouldBeWatched = forceWatched !== undefined ? forceWatched : !already;
     const nextList = shouldBeWatched
@@ -1740,9 +1850,9 @@ export default function App() {
       : existing.filter(k => k !== epKey);
 
     pushAccountSync({
-      ...account,
+      ...current,
       watchedEpisodes: {
-        ...(account.watchedEpisodes || {}),
+        ...(current.watchedEpisodes || {}),
         [imdbId]: nextList
       },
       updatedAt: new Date().toISOString()
@@ -1750,7 +1860,8 @@ export default function App() {
   };
 
   const handleSendToTv = (item: MediaItem, seasonNum?: number, episodeNum?: number) => {
-    const nextCache = ensureMediaCachedForLists(account, item.imdbId);
+    const current = accountRef.current;
+    const nextCache = ensureMediaCachedForLists(current, item.imdbId);
     const queueItem: TvCastQueueItem = {
       imdbId: item.imdbId,
       title: item.title,
@@ -1764,7 +1875,7 @@ export default function App() {
       sentAt: new Date().toISOString()
     };
     pushAccountSync({
-      ...account,
+      ...current,
       customMediaCache: nextCache,
       tvCastQueue: queueItem,
       updatedAt: new Date().toISOString()
@@ -1772,8 +1883,9 @@ export default function App() {
   };
 
   const handleDismissTvQueue = () => {
+    const current = accountRef.current;
     pushAccountSync({
-      ...account,
+      ...current,
       tvCastQueue: null,
       updatedAt: new Date().toISOString()
     });
@@ -2515,19 +2627,33 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* Top-Left Quick Actions (Add to list / Remove from Continue Watching) */}
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            setQuickActionsItem(catalogMatch);
-                          }}
-                          title="Agregar a lista o quitar de Continuar Viendo"
-                          aria-label={`Opciones para ${entry.title}`}
-                          className="absolute top-2.5 left-2.5 z-10 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
-                        >
-                          <MoreVertical className="w-4 h-4 text-amber-400" />
-                        </button>
+                        {/* Top-Left Quick Actions + Direct 1-Tap Remove from Continue Watching */}
+                        <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              setQuickActionsItem(catalogMatch);
+                            }}
+                            title="Agregar a lista o más opciones"
+                            aria-label={`Opciones para ${entry.title}`}
+                            className="w-8 h-8 rounded-full bg-black/70 hover:bg-black text-slate-200 border border-white/15 flex items-center justify-center"
+                          >
+                            <MoreVertical className="w-4 h-4 text-amber-400" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              handleRemoveFromContinueWatching(entry.imdbId);
+                            }}
+                            title="Quitar de Continuar Viendo"
+                            aria-label={`Quitar ${entry.title} de Continuar Viendo`}
+                            className="w-8 h-8 rounded-full bg-black/70 hover:bg-rose-950/90 text-slate-200 hover:text-rose-200 border border-white/15 flex items-center justify-center"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
 
                         {/* Top-Right Info Button to open IMDb Detail & Reviews */}
                         <button
@@ -3229,11 +3355,17 @@ export default function App() {
             onOpenLegalModal={() => setIsLegalModalOpen(true)}
             watchProgressCount={Object.keys(account.watchProgress || {}).length}
             onClearWatchProgress={() => {
+              const current = accountRef.current;
+              const nowMs = Date.now();
+              for (const id of Object.keys(current.watchProgress || {})) {
+                recentlyDeletedWatchIdsRef.current.set(id, nowMs);
+              }
+              prevCloudWatchIdsRef.current.clear();
               if (cloudUserRef.current?.uid && cloudUserRef.current.emailVerified) {
                 void clearWatchProgressCloud(cloudUserRef.current.uid).catch(() => {});
               }
               void pushAccountSync({
-                ...account,
+                ...current,
                 watchProgress: {},
                 updatedAt: new Date().toISOString()
               });

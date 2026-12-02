@@ -1214,6 +1214,7 @@ export function buildVidSrcEmbedUrl(params: {
   dsLang?: string;
   startAtSeconds?: number;
   autoNext?: boolean;
+  autoplay?: boolean;
   subUrl?: string;
   subLabel?: string;
   subLang?: string;
@@ -1254,6 +1255,9 @@ export function buildVidSrcEmbedUrl(params: {
   // Official vidsrc.sh query parameters from https://vidsrc.sh/vidsrc/docs/
   const queryParams = new URLSearchParams();
   queryParams.set('ds_lang', params.dsLang || 'es,en');
+  if (params.autoplay !== false) {
+    queryParams.set('autoplay', '1');
+  }
 
   if (params.startAtSeconds && params.startAtSeconds > 15) {
     queryParams.set('startAt', String(Math.floor(params.startAtSeconds)));

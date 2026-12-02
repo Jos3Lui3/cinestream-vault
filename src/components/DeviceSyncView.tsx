@@ -17,6 +17,7 @@ import {
   Upload
 } from 'lucide-react';
 import { UserVaultAccount } from '../../server';
+import { isInsideNativeAndroidApk } from '../firebase';
 
 export interface CloudUserSummary {
   uid: string;
@@ -316,11 +317,16 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
                 setErrorMsg(null);
                 setFeedbackMsg(null);
                 setIsGoogleBusy(true);
+                const isNativeApk = isInsideNativeAndroidApk();
                 try {
                   await onGoogleSignIn();
-                  setFeedbackMsg(
-                    '¡Cuenta de Google conectada! La sincronización automática en la nube ya está activa.'
-                  );
+                  if (isNativeApk) {
+                    setFeedbackMsg('Abriendo Google para iniciar sesión...');
+                  } else {
+                    setFeedbackMsg(
+                      '¡Cuenta de Google conectada! La sincronización automática en la nube ya está activa.'
+                    );
+                  }
                 } catch (err: unknown) {
                   const code =
                     typeof err === 'object' && err !== null && 'code' in err
@@ -339,8 +345,11 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
                       `No se pudo completar el inicio de sesión con Google${code ? ` (${code})` : ''}. Inténtalo de nuevo.`
                     );
                   }
-                } finally {
                   setIsGoogleBusy(false);
+                } finally {
+                  if (!isNativeApk) {
+                    setIsGoogleBusy(false);
+                  }
                 }
               }}
               disabled={isGoogleBusy}
