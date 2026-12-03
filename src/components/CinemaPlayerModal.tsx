@@ -810,7 +810,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     if (livePlayerStatus === 'playing' && !showTvEpisodesDrawer) {
       tvHudHideTimerRef.current = setTimeout(() => {
         setShowTvHud(false);
-      }, 5500);
+        sendVidSrcCommand('cs_hide_ui');
+      }, 4500);
     }
   };
 
@@ -823,12 +824,39 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     if (livePlayerStatus === 'playing' && showTvHud && !showTvEpisodesDrawer) {
       tvHudHideTimerRef.current = setTimeout(() => {
         setShowTvHud(false);
-      }, 5500);
+        sendVidSrcCommand('cs_hide_ui');
+      }, 4500);
     }
     return () => {
       if (tvHudHideTimerRef.current) clearTimeout(tvHudHideTimerRef.current);
     };
   }, [isTvMode, livePlayerStatus, showTvHud, showTvEpisodesDrawer]);
+
+  // Lock underlying page scroll at top while Fire TV player is open so Fire OS WebView never offsets the hardware video surface
+  useEffect(() => {
+    if (!isTvMode) return;
+    const savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.scrollTo(0, 0);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.scrollTo(0, savedScrollY);
+    };
+  }, [isTvMode]);
+
+  // Restore focus cleanly into the bottom TV HUD whenever it wakes from unmounted hidden state
+  const tvPlayBtnRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!isTvMode || !showTvHud || showTvEpisodesDrawer) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === document.body || active.tagName === 'IFRAME') {
+        tvPlayBtnRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isTvMode, showTvHud, showTvEpisodesDrawer]);
 
   useEffect(() => {
     if (!isTvMode) return;
@@ -978,36 +1006,34 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           )}
         </div>
 
-        {/* Subtle Top Title Banner (auto-hides with HUD) */}
-        <div
-          className={`pointer-events-none absolute top-0 left-0 right-0 z-20 px-8 pt-6 pb-14 bg-gradient-to-b from-black/85 via-black/40 to-transparent transition-opacity duration-300 ${
-            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold text-white truncate drop-shadow">
-                {item.title}
-                {item.type === 'series' ? ` · T${season}:E${episode}` : ''}
-              </h2>
-              <p className="text-xs font-mono text-slate-300 mt-1 tabular-nums">
-                Servidor: {activeDomain} · {formatSecondsToTimestamp(elapsedSeconds)}
-                {livePlayerStatus !== 'playing'
-                  ? ' · Si sale anuncio o no arranca, pulsa «Cambiar Servidor»'
-                  : ''}
-              </p>
+        {/* Subtle Top Title Banner (completely unmounted when hidden so zero GPU layers overlap Fire TV hardware video) */}
+        {(showTvHud || showTvEpisodesDrawer) && (
+          <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 px-8 pt-6 pb-14 bg-gradient-to-b from-black/85 via-black/40 to-transparent">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="font-display text-2xl font-bold text-white truncate drop-shadow">
+                  {item.title}
+                  {item.type === 'series' ? ` · T${season}:E${episode}` : ''}
+                </h2>
+                <p className="text-xs font-mono text-slate-300 mt-1 tabular-nums">
+                  Servidor: {activeDomain} · {formatSecondsToTimestamp(elapsedSeconds)}
+                  {livePlayerStatus !== 'playing'
+                    ? ' · Si no arranca o sale negro, pulsa «Servidor» o «Pantalla»'
+                    : ''}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Optional Clean Series Episodes Overlay Drawer (scoped dialog so D-pad & Back stay inside drawer) */}
+        {/* Optional Clean Series Episodes Overlay Drawer (no backdrop-blur on Fire TV to keep hardware video intact) */}
         {showTvEpisodesDrawer && item.type === 'series' && (
           <div
             ref={tvEpisodesDrawerRef}
             role="dialog"
             aria-modal="true"
             aria-label={`Selector de temporadas y episodios de ${item.title}`}
-            className="absolute inset-x-8 bottom-28 z-30 max-h-[60vh] rounded-2xl bg-[#0D1018]/95 border border-white/15 p-5 shadow-2xl flex flex-col gap-4 overflow-hidden backdrop-blur-md"
+            className="absolute inset-x-8 bottom-28 z-30 max-h-[60vh] rounded-2xl bg-[#0D1018] border border-white/20 p-5 shadow-2xl flex flex-col gap-4 overflow-hidden"
           >
             <div
               data-tv-row-section="true"
@@ -1096,20 +1122,18 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           </div>
         )}
 
-        {/* Netflix / Prime Video-Style Auto-Hiding Bottom TV Controls HUD (Single non-wrapping row so D-pad Left/Right reaches EVERY button including Servidor & Salir) */}
-        <div
-          className={`absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-300 ${
-            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0'
-          }`}
-        >
-          <div
-            data-tv-row-group="true"
-            className="flex items-center justify-center flex-nowrap gap-2 overflow-x-auto py-1 px-2 scrollbar-none"
-          >
-            <button
-              type="button"
-              autoFocus
-              data-tv-autofocus="true"
+        {/* Netflix / Prime Video-Style Bottom TV Controls HUD (completely unmounted when hidden so zero GPU layers clip/shrink Fire TV video) */}
+        {(showTvHud || showTvEpisodesDrawer) && (
+          <div className="absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent">
+            <div
+              data-tv-row-group="true"
+              className="flex items-center justify-center flex-nowrap gap-2 overflow-x-auto py-1 px-2 scrollbar-none"
+            >
+              <button
+                ref={tvPlayBtnRef}
+                type="button"
+                autoFocus
+                data-tv-autofocus="true"
               onClick={() => {
                 revealTvHud();
                 if (livePlayerStatus === 'playing') {
@@ -1213,6 +1237,22 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                setShowTvHud(false);
+                sendVidSrcCommand('cs_hide_ui');
+                sendVidSrcCommand('cs_native_fs');
+                window.setTimeout(() => {
+                  window.CineStreamNative?.tapViewportPoint?.(0.5, 0.5);
+                }, 90);
+              }}
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Maximize2 className="w-4 h-4 text-amber-400" />
+              <span>Pantalla</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 revealTvHud();
                 handleCycleNextMirror();
               }}
@@ -1235,6 +1275,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             </button>
           </div>
         </div>
+        )}
       </div>
     );
   }

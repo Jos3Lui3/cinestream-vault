@@ -621,20 +621,39 @@ class MainActivity : AppCompatActivity() {
         setOf(RegexOption.IGNORE_CASE)
     )
 
-    private val embedShieldSnippet = """
+    private fun buildEmbedShieldSnippet(): String {
+        val isTvJs = if (isFireOrAndroidTv) "true" else "false"
+        return """
         <style id="cs-tv-fix">
         html,body{width:100%!important;height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;}
-        #player,#player_iframe,#player_frame{width:100%!important;height:100%!important;min-height:100%!important;position:fixed!important;inset:0!important;}
-        video{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;object-fit:contain!important;}
+        video{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;object-fit:contain!important;transform:none!important;-webkit-transform:none!important;filter:none!important;-webkit-filter:none!important;}
         </style>
         <script>
         (function(){
+          var IS_TV = $isTvJs;
           try{ window.open = function(){ return null; }; }catch(e){}
+
+          // On Fire TV WebView, MSE streams using AV1/VP9/10-bit HEVC often play audio+subtitles with a 100% BLACK video frame.
+          // Reject those in MediaSource.isTypeSupported so Hls.js always picks hardware-accelerated 8-bit H.264 (avc1).
+          if(IS_TV && window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function'){
+            try{
+              var origIsSupported = window.MediaSource.isTypeSupported.bind(window.MediaSource);
+              window.MediaSource.isTypeSupported = function(mime){
+                var m = String(mime || '').toLowerCase();
+                if(m.indexOf('av01') !== -1 || m.indexOf('vp09') !== -1 || m.indexOf('vp9') !== -1 || m.indexOf('hvc1') !== -1 || m.indexOf('hev1') !== -1 || m.indexOf('dvh1') !== -1 || m.indexOf('dvhe') !== -1){
+                  return false;
+                }
+                return origIsSupported(mime);
+              };
+            }catch(e){}
+          }
+
           function isWhiteBg(bg){
             if(!bg) return false;
             var s = bg.replace(/\s+/g,'').toLowerCase();
             return s.indexOf('rgb(255,255,255)') !== -1 || s.indexOf('rgba(255,255,255,1)') !== -1 || s.indexOf('rgb(24') !== -1 || s.indexOf('rgb(25') !== -1;
           }
+
           function purgeScamQr(root){
             try{
               var nodes = (root || document).querySelectorAll('div,section,aside,iframe,a');
@@ -669,6 +688,76 @@ class MainActivity : AppCompatActivity() {
               }
             }catch(e){}
           }
+
+          // Auto-hide El Sitio's own JW controls bar (.show-ui) on Fire TV once video is playing so it never stays stuck on screen
+          var lastPointerAt = 0;
+          if(IS_TV){
+            var markTouch = function(){ lastPointerAt = Date.now(); };
+            document.addEventListener('pointerdown', markTouch, true);
+            document.addEventListener('touchstart', markTouch, true);
+            setInterval(function(){
+              try{
+                var v = document.getElementById('video') || document.querySelector('video');
+                var wrap = document.getElementById('player');
+                if(!v || !wrap) return;
+                if(!v.paused && !v.ended && v.readyState >= 2){
+                  var menuOpen = wrap.querySelector('.jw-menu.open, .jw-menu[style*="display: block"], .jw-menu:not([hidden])');
+                  if(!menuOpen && Date.now() - lastPointerAt > 3000){
+                    wrap.classList.remove('show-ui');
+                    wrap.classList.add('mouse-idle');
+                  }
+                }
+              }catch(e){}
+            }, 900);
+          }
+
+          // Allow La App's Fire TV HUD to trigger native Android fullscreen or hide El Sitio UI cleanly
+          var pendingFsUntil = 0;
+          function tryEnterFs(){
+            var target = document.getElementById('player') || document.getElementById('video') || document.querySelector('video');
+            if(!target) return false;
+            try{
+              if(document.fullscreenElement || document.webkitFullscreenElement) return true;
+              if(target.requestFullscreen){
+                var p = target.requestFullscreen();
+                if(p && p.catch) p.catch(function(){});
+              } else if(target.webkitRequestFullscreen){
+                target.webkitRequestFullscreen();
+              }
+            }catch(e){}
+            return true;
+          }
+          document.addEventListener('click', function(ev){
+            if(pendingFsUntil > Date.now() && !document.fullscreenElement && !document.webkitFullscreenElement){
+              pendingFsUntil = 0;
+              try{ ev.stopImmediatePropagation(); ev.stopPropagation(); ev.preventDefault(); }catch(e){}
+              tryEnterFs();
+            }
+          }, true);
+          window.addEventListener('message', function(ev){
+            try{
+              var d = ev && ev.data;
+              if(!d || typeof d !== 'object') return;
+              if(d.action === 'cs_hide_ui'){
+                var w = document.getElementById('player');
+                if(w){ w.classList.remove('show-ui'); w.classList.add('mouse-idle'); }
+                var frames = document.querySelectorAll('iframe');
+                for(var i=0;i<frames.length;i++){
+                  try{ frames[i].contentWindow.postMessage(d, '*'); }catch(e){}
+                }
+              } else if(d.action === 'cs_native_fs'){
+                if(tryEnterFs()){
+                  pendingFsUntil = Date.now() + 1800;
+                } else {
+                  var fsFrames = document.querySelectorAll('iframe');
+                  for(var j=0;j<fsFrames.length;j++){
+                    try{ fsFrames[j].contentWindow.postMessage(d, '*'); }catch(e){}
+                  }
+                }
+              }
+            }catch(e){}
+          });
+
           var obs = new MutationObserver(function(){ purgeScamQr(document); });
           var startObs = function(){
             if(document.documentElement){
@@ -681,7 +770,8 @@ class MainActivity : AppCompatActivity() {
           setInterval(function(){ purgeScamQr(document); }, 500);
         })();
         </script>
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     private fun getHeaderIgnoreCase(headers: Map<String, String>?, name: String): String {
         if (headers == null) return ""
@@ -820,12 +910,13 @@ class MainActivity : AppCompatActivity() {
                 if (isExternalAdScript || isInlineAdOrDgaScript) "" else match.value
             }
 
+            val snippet = buildEmbedShieldSnippet()
             val headMatch = headTagRegex.find(cleanedHtml)
             val finalHtml = if (headMatch != null) {
                 val insertAt = headMatch.range.last + 1
-                cleanedHtml.substring(0, insertAt) + embedShieldSnippet + cleanedHtml.substring(insertAt)
+                cleanedHtml.substring(0, insertAt) + snippet + cleanedHtml.substring(insertAt)
             } else {
-                "$embedShieldSnippet$cleanedHtml"
+                "$snippet$cleanedHtml"
             }
 
             WebResourceResponse(
@@ -861,6 +952,7 @@ class MainActivity : AppCompatActivity() {
         settings.displayZoomControls = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         // Always derive User-Agent from the device's OWN native Android WebView UA (removing only "; wv)" and "Version/4.0 ").
         // Spoofing Desktop Linux Chrome 131 on Fire TV breaks Fire OS hardware video decoding (black video with audio/subtitles).

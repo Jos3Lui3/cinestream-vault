@@ -9,11 +9,23 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.10',
+    versionCode: 11,
+    date: 'Dic 2026',
+    title: 'Video sin recortes, fin de pantallas negras y controles auto-ocultables en Fire TV',
+    isCurrent: true,
+    highlights: [
+      'Fin del recorte a mitad de pantalla y del video que se achicaba al mover el cursor: las capas ocultas del reproductor ahora se desmontan por completo y el desplazamiento del fondo se bloquea durante la reproducción.',
+      'Protección contra pantalla negra con audio y subtítulos en Fire TV: el motor fuerza códec H.264 acelerado por hardware en lugar de pistas AV1/VP9/HEVC incompatibles con WebView.',
+      'Auto-ocultado automático del menú propio de El Sitio: los botones de pausa, barra de tiempo y controles de El Sitio desaparecen solos a los 3 segundos de iniciar el video.',
+      'Nuevo botón «Pantalla» en la barra de reproducción de Fire TV para pasar al modo de pantalla completa nativa por hardware de Android con un clic.',
+    ],
+  },
+  {
     version: '1.0.9',
     versionCode: 10,
     date: 'Dic 2026',
     title: 'Escudo anti-QR real en Fire TV, video 100% pantalla completa y foco visible',
-    isCurrent: true,
     highlights: [
       'Escudo anti-QR reparado en Fire TV: ahora intercepta los encabezados de WebView en Fire OS y elimina el script de 67 KB y capas blancas QR antes de que aparezcan.',
       'Video a pantalla completa real en Fire TV: corregido el error que mostraba el video solo en la mitad superior de la pantalla.',
