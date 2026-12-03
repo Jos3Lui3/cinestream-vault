@@ -616,6 +616,11 @@ class MainActivity : AppCompatActivity() {
         setOf(RegexOption.IGNORE_CASE)
     )
 
+    private val headTagRegex = Regex(
+        "<head[^>]*>",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+
     private val embedShieldSnippet = """
         <script>
         (function(){
@@ -751,10 +756,12 @@ class MainActivity : AppCompatActivity() {
                 if (isExternalAdScript || isInlineAdOrDgaScript) "" else match.value
             }
 
-            val finalHtml = when {
-                cleanedHtml.contains("<head", ignoreCase = true) ->
-                    cleanedHtml.replaceFirst(Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}$embedShieldSnippet" }
-                else -> "$embedShieldSnippet$cleanedHtml"
+            val headMatch = headTagRegex.find(cleanedHtml)
+            val finalHtml = if (headMatch != null) {
+                val insertAt = headMatch.range.last + 1
+                cleanedHtml.substring(0, insertAt) + embedShieldSnippet + cleanedHtml.substring(insertAt)
+            } else {
+                "$embedShieldSnippet$cleanedHtml"
             }
 
             WebResourceResponse(
@@ -808,12 +815,13 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val uri = request?.url ?: return null
+                val req = request ?: return null
+                val uri = req.url ?: return null
                 val host = uri.host?.lowercase() ?: return null
                 val fullUrl = uri.toString().lowercase()
                 val pathLower = uri.path?.lowercase() ?: ""
-                val fetchDest = request.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
-                val acceptHeader = request.requestHeaders?.get("Accept")?.lowercase() ?: ""
+                val fetchDest = req.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
+                val acceptHeader = req.requestHeaders?.get("Accept")?.lowercase() ?: ""
 
                 // Never interfere with actual video/audio/subtitle streams or HLS/DASH chunks (even with disguised extensions)
                 if (
@@ -884,12 +892,12 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // Scrub embedded player HTML to remove inline SHA-256 DGA ad loaders, Adcash aclib & Fake-CAPTCHA QR scripts
-                val scrubbedResponse = scrubEmbedHtmlIfNeeded(uri, request, host, pathLower, fetchDest)
+                val scrubbedResponse = scrubEmbedHtmlIfNeeded(uri, req, host, pathLower, fetchDest)
                 if (scrubbedResponse != null) {
                     return scrubbedResponse
                 }
 
-                return super.shouldInterceptRequest(view, request)
+                return super.shouldInterceptRequest(view, req)
             }
 
             override fun shouldOverrideUrlLoading(
