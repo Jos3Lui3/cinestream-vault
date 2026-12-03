@@ -10,7 +10,7 @@ import {
   Search,
   Trash2
 } from 'lucide-react';
-import { ALL_GENRES, MediaItem } from '../data/imdbCatalog';
+import { ALL_GENRES, MediaItem, normalizeImdbGenreLabel } from '../data/imdbCatalog';
 import { CustomList, WatchProgressEntry } from '../../server';
 import { MediaPoster } from './MediaPoster';
 import { LongPressCard } from './LongPressCard';
@@ -131,7 +131,12 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
 
   const filteredItems = listItems.filter(item => {
     if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-    if (genreFilter !== 'Todos' && !item.genres.includes(genreFilter)) return false;
+    if (
+      genreFilter !== 'Todos' &&
+      !item.genres.some(g => normalizeImdbGenreLabel(g) === genreFilter)
+    ) {
+      return false;
+    }
     if (minRatingFilter > 0 && parseFloat(item.imdbRating || '0') < minRatingFilter) return false;
 
     if (!isContinueWatchingActive) {

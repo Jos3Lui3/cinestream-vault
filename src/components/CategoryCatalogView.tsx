@@ -46,7 +46,6 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
   onOpenQuickActions,
   onOpenImdbSearch
 }) => {
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingRef = useRef<boolean>(false);
   const requestSeqRef = useRef<number>(0);
 
@@ -163,27 +162,6 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
     }
   }, [category, hasMore, nextOffset, platform]);
 
-  // Automatic vertical infinite scroll when approaching the bottom of the grid
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel || !hasMore || isInitialLoading) return;
-
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          void loadMore();
-        }
-      },
-      {
-        rootMargin: '420px 0px',
-        threshold: 0.05
-      }
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [hasMore, isInitialLoading, loadMore]);
-
   const hasBothTypes = useMemo(() => {
     let hasMovie = false;
     let hasSeries = false;
@@ -293,7 +271,10 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
       </div>
 
       {/* Quick Platform Switcher Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+      <div
+        data-tv-row-group="true"
+        className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none"
+      >
         <button
           type="button"
           onClick={() => onSelectPlatform('all')}
@@ -342,6 +323,7 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
               <LongPressCard
                 key={`cat-grid-${category}-${platform}-${item.imdbId}`}
                 ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
+                tvImdbId={item.imdbId}
                 onClick={() => onSelectMedia(item)}
                 onLongPress={() => onOpenQuickActions(item)}
                 className="group text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
@@ -366,9 +348,9 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
             ))}
           </div>
 
-          {/* Automatic Vertical Infinite Scroll Sentinel & Fire Stick Load More Button */}
+          {/* Progressive Load More Button (avoids saturating TV memory with images) */}
           {hasMore && (
-            <div ref={sentinelRef} className="flex justify-center pt-4 pb-2">
+            <div data-tv-row-group="true" className="flex justify-center pt-4 pb-2">
               <button
                 type="button"
                 onClick={() => void loadMore()}

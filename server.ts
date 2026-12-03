@@ -925,7 +925,108 @@ async function startServer() {
     }
   });
 
-  // 4. AI Subtitle Translation Endpoint (Server-Side @google/genai with gemini-4-hydrogen)
+  // Fast multi-engine text translator (Google GTX ~300ms -> MyMemory -> Gemini timed fallback)
+  const mapTargetLangToIso = (rawLang: string): string => {
+    const l = rawLang.trim().toLowerCase();
+    if (l.startsWith('en') || l.includes('ingl')) return 'en';
+    if (l.startsWith('pt') || l.includes('portug')) return 'pt';
+    if (l.startsWith('fr') || l.includes('franc')) return 'fr';
+    if (l.startsWith('it') || l.includes('ital')) return 'it';
+    if (l.startsWith('de') || l.includes('alem')) return 'de';
+    if (l.startsWith('ja') || l.includes('japon')) return 'ja';
+    return 'es';
+  };
+
+  const translateChunkFast = async (chunk: string, targetIso: string): Promise<string | null> => {
+    const trimmed = chunk.trim();
+    if (!trimmed) return '';
+
+    // Engine 1: Google Translate public GTX endpoint (~250-400ms, auto source detection)
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
+        targetIso
+      )}&dt=t&q=${encodeURIComponent(trimmed)}`;
+      const r = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0' }
+      });
+      clearTimeout(timer);
+      if (r.ok) {
+        const data = (await r.json()) as unknown[];
+        if (Array.isArray(data) && Array.isArray(data[0])) {
+          const joined = (data[0] as Array<unknown>)
+            .map(part => (Array.isArray(part) && typeof part[0] === 'string' ? part[0] : ''))
+            .join('')
+            .trim();
+          if (joined) return joined;
+        }
+      }
+    } catch {
+      // Fall through to Engine 2
+    }
+
+    // Engine 2: MyMemory public translation API (for <= 480 char chunks)
+    if (trimmed.length <= 480) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4500);
+        const sourcePair = targetIso === 'en' ? 'es|en' : `en|${targetIso}`;
+        const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+          trimmed
+        )}&langpair=${encodeURIComponent(sourcePair)}`;
+        const r = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (r.ok) {
+          const data = (await r.json()) as {
+            responseStatus?: number;
+            responseData?: { translatedText?: string };
+          };
+          const out = data?.responseData?.translatedText?.trim();
+          if (out && data?.responseStatus === 200) return out;
+        }
+      } catch {
+        // Fall through
+      }
+    }
+
+    return null;
+  };
+
+  const fastTranslateText = async (fullText: string, targetLanguage: string): Promise<string | null> => {
+    const targetIso = mapTargetLangToIso(targetLanguage);
+    const cleaned = fullText.trim();
+    if (!cleaned) return null;
+
+    if (cleaned.length <= 1400) {
+      const direct = await translateChunkFast(cleaned, targetIso);
+      if (direct) return direct;
+    } else {
+      // Split into clean paragraph/sentence chunks <= 1200 chars
+      const chunks: string[] = [];
+      let current = '';
+      for (const piece of cleaned.split(/(?<=[.!?])\s+|\n+/)) {
+        if ((current + ' ' + piece).length > 1200 && current) {
+          chunks.push(current.trim());
+          current = piece;
+        } else {
+          current = current ? `${current} ${piece}` : piece;
+        }
+      }
+      if (current.trim()) chunks.push(current.trim());
+
+      const translatedParts = await Promise.all(
+        chunks.map(c => translateChunkFast(c, targetIso))
+      );
+      if (translatedParts.every(p => typeof p === 'string' && p.length > 0)) {
+        return translatedParts.join(' ').trim();
+      }
+    }
+    return null;
+  };
+
+  // 4. AI / Fast Subtitle & Comment Translation Endpoint
   app.post('/api/subtitles/translate', async (req: Request, res: Response) => {
     const { cues, targetLanguage, mediaTitle } = req.body as {
       cues?: Array<{
@@ -946,8 +1047,30 @@ async function startServer() {
     }
 
     const lang = (targetLanguage || 'Español').trim();
-    // Translate up to 60 cues per request batch for low latency
     const batchToTranslate = cues.slice(0, 60);
+
+    // Fast path for reviews / small batches (<= 24 items): instant parallel GTX translation (<1s total)
+    if (batchToTranslate.length <= 24) {
+      try {
+        const fastResults = await Promise.all(
+          batchToTranslate.map(async c => {
+            const translated = await fastTranslateText(c.text, lang);
+            return { id: c.id, text: translated || c.text, ok: Boolean(translated) };
+          })
+        );
+        if (fastResults.some(r => r.ok)) {
+          const fastMap = new Map<number, string>(fastResults.map(r => [r.id, r.text]));
+          const translatedCues = cues.map(cue => ({
+            ...cue,
+            text: fastMap.get(cue.id) || cue.text
+          }));
+          res.json({ translatedCues, targetLanguage: lang });
+          return;
+        }
+      } catch {
+        // Fall through to Gemini
+      }
+    }
 
     try {
       const promptPayload = batchToTranslate.map(c => ({
@@ -955,7 +1078,7 @@ async function startServer() {
         text: c.text
       }));
 
-      const response = await ai.models.generateContent({
+      const geminiPromise = ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: `Translate the following movie/series subtitle lines for "${
           mediaTitle || 'Cinema'
@@ -985,6 +1108,13 @@ async function startServer() {
         }
       });
 
+      const response = await Promise.race([
+        geminiPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Tiempo de espera agotado')), 12000)
+        )
+      ]);
+
       const rawJson = (response.text ?? '[]').trim();
       const parsedTranslations = JSON.parse(rawJson) as Array<{
         id: number;
@@ -1008,11 +1138,25 @@ async function startServer() {
         targetLanguage: lang
       });
     } catch (error: unknown) {
-      const errMessage =
-        error instanceof Error ? error.message : 'Error al traducir subtítulos con Gemini API';
-      res.status(500).json({
-        error: errMessage
-      });
+      // Fallback: batch translate via fast GTX engine if Gemini timed out or errored
+      try {
+        const fastResults = await Promise.all(
+          batchToTranslate.map(async c => {
+            const translated = await fastTranslateText(c.text, lang);
+            return { id: c.id, text: translated || c.text };
+          })
+        );
+        const fastMap = new Map<number, string>(fastResults.map(r => [r.id, r.text]));
+        res.json({
+          translatedCues: cues.map(cue => ({ ...cue, text: fastMap.get(cue.id) || cue.text })),
+          targetLanguage: lang
+        });
+        return;
+      } catch {
+        const errMessage =
+          error instanceof Error ? error.message : 'Error al traducir subtítulos';
+        res.status(500).json({ error: errMessage });
+      }
     }
   });
 
@@ -1023,24 +1167,38 @@ async function startServer() {
       targetLanguage?: unknown;
     };
 
-    if (typeof text !== 'string' || text.trim().length < 3 || text.length > 4000) {
+    if (typeof text !== 'string' || text.trim().length < 2) {
       res.status(400).json({ error: 'Texto inválido para traducir.' });
       return;
     }
 
+    const safeText = text.trim().slice(0, 6000);
     const lang =
       typeof targetLanguage === 'string' && targetLanguage.trim()
         ? targetLanguage.trim().slice(0, 40)
         : 'Español';
 
+    // 1. Instant primary path (~300ms via Google GTX / MyMemory)
+    const fastOut = await fastTranslateText(safeText, lang);
+    if (fastOut) {
+      res.json({ translatedText: fastOut, targetLanguage: lang });
+      return;
+    }
+
+    // 2. Fallback to Gemini with strict 8s timeout
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Translate the following movie/series/anime synopsis naturally into ${lang}. Return ONLY the translated text without quotes, labels, or explanations:\n\n${text.trim()}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-        }
-      });
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Translate the following movie/series/anime synopsis naturally into ${lang}. Return ONLY the translated text without quotes, labels, or explanations:\n\n${safeText}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Translation timeout')), 8000)
+        )
+      ]);
       const translatedText = (response.text ?? '').trim();
       if (!translatedText) {
         res.status(502).json({ error: 'No se pudo obtener la traducción.' });
@@ -1406,6 +1564,136 @@ async function startServer() {
     }
   });
 
+  // Canonical Official IMDb Genre Taxonomy (English IMDb ID -> Spanish UI Label)
+  const IMDB_GENRE_EN_TO_ES: Record<string, string> = {
+    Action: 'Acción',
+    Adventure: 'Aventura',
+    Animation: 'Animación',
+    Biography: 'Biografía',
+    Comedy: 'Comedia',
+    Crime: 'Crimen',
+    Documentary: 'Documental',
+    Drama: 'Drama',
+    Family: 'Familiar',
+    Fantasy: 'Fantasía',
+    History: 'Historia',
+    Horror: 'Terror',
+    Music: 'Música',
+    Musical: 'Musical',
+    Mystery: 'Misterio',
+    Romance: 'Romance',
+    'Sci-Fi': 'Ciencia Ficción',
+    'Science Fiction': 'Ciencia Ficción',
+    Sport: 'Deportes',
+    Thriller: 'Thriller',
+    War: 'Bélico',
+    Western: 'Western'
+  };
+
+  const VALID_IMDB_GENRE_IDS = new Set<string>([
+    'Action',
+    'Adventure',
+    'Animation',
+    'Biography',
+    'Comedy',
+    'Crime',
+    'Documentary',
+    'Drama',
+    'Family',
+    'Fantasy',
+    'History',
+    'Horror',
+    'Music',
+    'Musical',
+    'Mystery',
+    'Romance',
+    'Sci-Fi',
+    'Sport',
+    'Thriller',
+    'War',
+    'Western'
+  ]);
+
+  const IMDB_GENRE_ALIAS_TO_ES: Record<string, string> = {
+    action: 'Acción',
+    accion: 'Acción',
+    acción: 'Acción',
+    adventure: 'Aventura',
+    aventura: 'Aventura',
+    animation: 'Animación',
+    animacion: 'Animación',
+    animación: 'Animación',
+    anime: 'Animación',
+    biography: 'Biografía',
+    biografia: 'Biografía',
+    biografía: 'Biografía',
+    comedy: 'Comedia',
+    comedia: 'Comedia',
+    crime: 'Crimen',
+    crimen: 'Crimen',
+    documentary: 'Documental',
+    documental: 'Documental',
+    drama: 'Drama',
+    family: 'Familiar',
+    familiar: 'Familiar',
+    familia: 'Familiar',
+    fantasy: 'Fantasía',
+    fantasia: 'Fantasía',
+    fantasía: 'Fantasía',
+    history: 'Historia',
+    historia: 'Historia',
+    horror: 'Terror',
+    terror: 'Terror',
+    music: 'Música',
+    musica: 'Música',
+    música: 'Música',
+    musical: 'Musical',
+    mystery: 'Misterio',
+    misterio: 'Misterio',
+    romance: 'Romance',
+    'sci-fi': 'Ciencia Ficción',
+    'science fiction': 'Ciencia Ficción',
+    'ciencia ficcion': 'Ciencia Ficción',
+    'ciencia ficción': 'Ciencia Ficción',
+    sport: 'Deportes',
+    sports: 'Deportes',
+    deportes: 'Deportes',
+    deporte: 'Deportes',
+    thriller: 'Thriller',
+    suspense: 'Thriller',
+    suspenso: 'Thriller',
+    war: 'Bélico',
+    belico: 'Bélico',
+    bélico: 'Bélico',
+    guerra: 'Bélico',
+    western: 'Western'
+  };
+
+  const normalizeImdbGenresToEs = (rawGenres?: string[] | null): string[] => {
+    if (!Array.isArray(rawGenres)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawGenres) {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) continue;
+      const mapped =
+        IMDB_GENRE_EN_TO_ES[cleaned] ||
+        IMDB_GENRE_ALIAS_TO_ES[cleaned.toLowerCase()];
+      if (mapped && !seen.has(mapped)) {
+        seen.add(mapped);
+        out.push(mapped);
+      }
+    }
+    return out;
+  };
+
+  const IMDB_GQL_HEADERS: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-imdb-client-name': 'imdb-web-next-localized',
+    'User-Agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+  };
+
   app.get('/api/imdb/meta/:type/:imdbId', async (req: Request, res: Response) => {
     const { type, imdbId } = req.params;
     const cleanType = type === 'series' ? 'series' : 'movie';
@@ -1431,19 +1719,53 @@ async function startServer() {
           ? `https://yts.lt/api/v2/movie_details.json?imdb_id=${cleanId}&with_images=true&with_cast=true`
           : `https://api.tvmaze.com/lookup/shows?imdb=${cleanId}`;
 
-      const [cinemetaRes, imdbSugRes, vidsrcMetaRes, extraGalleryRes] = await Promise.all([
-        fetch(cinemetaUrl, { signal: controller.signal }).catch(() => null),
-        fetch(imdbSuggestUrl, { signal: controller.signal }).catch(() => null),
-        fetch(vidsrcMetaUrl, {
-          signal: controller.signal,
-          headers: { Referer: 'https://stellarconductornexus.com/' }
-        }).catch(() => null),
-        fetch(extraGalleryUrl, {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'Mozilla/5.0' }
-        }).catch(() => null)
-      ]);
+      const imdbGqlMetaQuery = `query { title(id: "${cleanId}") { ratingsSummary { aggregateRating } genres { genres { text } } } }`;
+
+      const [cinemetaRes, imdbSugRes, vidsrcMetaRes, extraGalleryRes, imdbGqlMetaRes] =
+        await Promise.all([
+          fetch(cinemetaUrl, { signal: controller.signal }).catch(() => null),
+          fetch(imdbSuggestUrl, { signal: controller.signal }).catch(() => null),
+          fetch(vidsrcMetaUrl, {
+            signal: controller.signal,
+            headers: { Referer: 'https://stellarconductornexus.com/' }
+          }).catch(() => null),
+          fetch(extraGalleryUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0' }
+          }).catch(() => null),
+          fetch('https://api.graphql.imdb.com/', {
+            method: 'POST',
+            signal: controller.signal,
+            headers: IMDB_GQL_HEADERS,
+            body: JSON.stringify({ query: imdbGqlMetaQuery })
+          }).catch(() => null)
+        ]);
       clearTimeout(timeout);
+
+      let officialImdbGenresEn: string[] = [];
+      let officialImdbRating: string | null = null;
+      if (imdbGqlMetaRes && imdbGqlMetaRes.ok) {
+        try {
+          const gqlData = (await imdbGqlMetaRes.json()) as {
+            data?: {
+              title?: {
+                ratingsSummary?: { aggregateRating?: number | null };
+                genres?: { genres?: Array<{ text?: string }> };
+              };
+            };
+          };
+          const rawList = gqlData.data?.title?.genres?.genres || [];
+          officialImdbGenresEn = rawList
+            .map(g => String(g?.text || '').trim())
+            .filter(Boolean);
+          const agg = gqlData.data?.title?.ratingsSummary?.aggregateRating;
+          if (typeof agg === 'number' && Number.isFinite(agg) && agg > 0) {
+            officialImdbRating = agg.toFixed(1);
+          }
+        } catch {
+          // Fallback to Cinemeta metadata below
+        }
+      }
 
       const gallery: Array<{ url: string; caption: string; tag: string; isPoster?: boolean }> = [];
       const seenUrls = new Set<string>();
@@ -1710,14 +2032,21 @@ async function startServer() {
           )?.source
         : undefined;
 
+      const resolvedGenresEs = normalizeImdbGenresToEs(
+        officialImdbGenresEn.length > 0 ? officialImdbGenresEn : m?.genres
+      );
+
       res.json({
         meta: {
           imdbId: m?.id || cleanId,
           title: m?.name || suggestTitle || `Título IMDb ${cleanId}`,
           type: cleanType,
           year: m?.releaseInfo || m?.year || suggestYear || '2024',
-          imdbRating: m?.imdbRating || '8.1',
-          genres: m?.genres || (cleanType === 'series' ? ['Serie TV', 'Drama'] : ['Película', 'Cine']),
+          imdbRating: officialImdbRating || m?.imdbRating || '8.1',
+          genres:
+            resolvedGenresEs.length > 0
+              ? resolvedGenresEs
+              : [cleanType === 'series' ? 'Drama' : 'Drama'],
           runtime: m?.runtime || (cleanType === 'series' ? '52m / ep' : '2h 10m'),
           synopsis:
             m?.description ||
@@ -2499,30 +2828,7 @@ async function startServer() {
     'Paramount+': 'pmp'
   };
 
-  const EN_GENRE_TO_ES: Record<string, string> = {
-    Action: 'Acción',
-    Adventure: 'Aventura',
-    Animation: 'Animación',
-    Biography: 'Biografía',
-    Comedy: 'Comedia',
-    Crime: 'Crimen',
-    Documentary: 'Documental',
-    Drama: 'Drama',
-    Family: 'Familiar',
-    Fantasy: 'Fantasía',
-    History: 'Historia',
-    Horror: 'Terror',
-    Music: 'Música',
-    Musical: 'Musical',
-    Mystery: 'Misterio',
-    Romance: 'Romance',
-    'Sci-Fi': 'Ciencia Ficción',
-    'Science Fiction': 'Ciencia Ficción',
-    Sport: 'Deportes',
-    Thriller: 'Thriller',
-    War: 'Bélico',
-    Western: 'Western'
-  };
+  const EN_GENRE_TO_ES: Record<string, string> = IMDB_GENRE_EN_TO_ES;
 
   type RawCinemetaItem = {
     id?: string;
@@ -2578,16 +2884,10 @@ async function startServer() {
         ? numericRating.toFixed(1)
         : 'Nuevo';
 
-    const genresEs = Array.from(
-      new Set(
-        (Array.isArray(raw.genres) ? raw.genres : [])
-          .map(g => EN_GENRE_TO_ES[g] || g)
-          .filter(Boolean)
-      )
-    ).slice(0, 4);
+    const genresEs = normalizeImdbGenresToEs(raw.genres).slice(0, 5);
 
     if (genresEs.length === 0) {
-      genresEs.push(itemType === 'series' ? 'Serie TV' : 'Cine');
+      genresEs.push('Drama');
     }
 
     const posterUrl =
@@ -2791,11 +3091,12 @@ async function startServer() {
       }
 
       case 'action': {
-        const [mAct, sAct] = await Promise.all([
+        const [mAct, sAct, mAdv] = await Promise.all([
           fetchCinemetaListSafe(`${base}/movie/top/genre=Action${genreSkipSuffix}.json`, 'movie'),
-          fetchCinemetaListSafe(`${base}/series/top/genre=Action${genreSkipSuffix}.json`, 'series')
+          fetchCinemetaListSafe(`${base}/series/top/genre=Action${genreSkipSuffix}.json`, 'series'),
+          fetchCinemetaListSafe(`${base}/movie/top/genre=Adventure${genreSkipSuffix}.json`, 'movie')
         ]);
-        return interleaveLists(mAct, sAct);
+        return interleaveLists(mAct, sAct, mAdv);
       }
 
       case 'scifi': {
@@ -2852,12 +3153,160 @@ async function startServer() {
         ]);
         return interleaveLists(sAnim, mAnim).map(item => ({
           ...item,
-          genres: item.genres.includes('Anime') ? item.genres : ['Anime', ...item.genres]
+          genres: item.genres.includes('Animación') ? item.genres : ['Animación', ...item.genres]
         }));
       }
 
-      default:
+      default: {
+        // Direct official IMDb genre query: category="imdb_genre:Thriller", "imdb_genre:Adventure", etc.
+        if (category.startsWith('imdb_genre:')) {
+          const requestedGenreEn = category.slice('imdb_genre:'.length).trim();
+          if (VALID_IMDB_GENRE_IDS.has(requestedGenreEn)) {
+            const expectedEs = IMDB_GENRE_EN_TO_ES[requestedGenreEn] || requestedGenreEn;
+
+            // Primary source on page 0: IMDb's own live GraphQL advancedTitleSearch (100% authentic official IMDb genres!)
+            if (pageIndex === 0) {
+              try {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 5500);
+                const gqlQuery = `query {
+                  advancedTitleSearch(
+                    first: 48,
+                    constraints: {
+                      genreConstraint: { allGenreIds: ["${requestedGenreEn}"] }
+                      titleTypeConstraint: { anyTitleTypeIds: ["movie", "tvSeries"] }
+                      userRatingsConstraint: { aggregateRatingRange: { min: 1.0 }, ratingsCountRange: { min: 1500 } }
+                    },
+                    sort: { sortBy: POPULARITY, sortOrder: ASC }
+                  ) {
+                    edges {
+                      node {
+                        title {
+                          id
+                          titleText { text }
+                          titleType { id }
+                          releaseYear { year }
+                          ratingsSummary { aggregateRating }
+                          titleGenres { genres { genre { text } } }
+                          primaryImage { url }
+                          plot { plotText { plainText } }
+                          runtime { seconds }
+                        }
+                      }
+                    }
+                  }
+                }`;
+                const gqlRes = await fetch('https://api.graphql.imdb.com/', {
+                  method: 'POST',
+                  signal: ctrl.signal,
+                  headers: IMDB_GQL_HEADERS,
+                  body: JSON.stringify({ query: gqlQuery })
+                });
+                clearTimeout(timer);
+
+                if (gqlRes.ok) {
+                  const gqlJson = (await gqlRes.json()) as {
+                    data?: {
+                      advancedTitleSearch?: {
+                        edges?: Array<{
+                          node?: {
+                            title?: {
+                              id?: string;
+                              titleText?: { text?: string };
+                              titleType?: { id?: string };
+                              releaseYear?: { year?: number };
+                              ratingsSummary?: { aggregateRating?: number };
+                              titleGenres?: { genres?: Array<{ genre?: { text?: string } }> };
+                              primaryImage?: { url?: string };
+                              plot?: { plotText?: { plainText?: string } };
+                              runtime?: { seconds?: number };
+                            };
+                          };
+                        }>;
+                      };
+                    };
+                  };
+                  const edges = gqlJson.data?.advancedTitleSearch?.edges || [];
+                  const mapped: LiveCatalogItem[] = [];
+                  const seen = new Set<string>();
+                  for (const edge of edges) {
+                    const t = edge?.node?.title;
+                    const id = String(t?.id || '').trim().toLowerCase();
+                    const titleName = String(t?.titleText?.text || '').trim();
+                    if (!/^tt\d{6,10}$/i.test(id) || !titleName || seen.has(id)) continue;
+                    seen.add(id);
+
+                    const rawGenresEn = (t?.titleGenres?.genres || [])
+                      .map(g => String(g?.genre?.text || '').trim())
+                      .filter(Boolean);
+                    const genresEs = normalizeImdbGenresToEs(rawGenresEn);
+                    if (!genresEs.includes(expectedEs)) {
+                      genresEs.unshift(expectedEs);
+                    }
+
+                    const isSeries = t?.titleType?.id === 'tvSeries';
+                    const secs = Number(t?.runtime?.seconds || 0);
+                    const runtimeStr =
+                      secs > 0
+                        ? secs >= 3600
+                          ? `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`
+                          : `${Math.round(secs / 60)}m${isSeries ? ' / ep' : ''}`
+                        : isSeries
+                          ? '48m / ep'
+                          : '2h 00m';
+
+                    const rawImg = t?.primaryImage?.url || '';
+                    const posterUrl = rawImg
+                      ? rawImg.replace('_V1_.jpg', '_V1_UX500_.jpg')
+                      : `https://images.metahub.space/poster/medium/${id}/img`;
+                    const backdropUrl = `https://images.metahub.space/background/medium/${id}/img`;
+                    const ratingNum = t?.ratingsSummary?.aggregateRating;
+
+                    mapped.push({
+                      imdbId: id,
+                      title: titleName,
+                      type: isSeries ? 'series' : 'movie',
+                      year: t?.releaseYear?.year ? String(t.releaseYear.year) : '2025',
+                      imdbRating:
+                        typeof ratingNum === 'number' && Number.isFinite(ratingNum)
+                          ? ratingNum.toFixed(1)
+                          : 'Nuevo',
+                      genres: genresEs,
+                      runtime: runtimeStr,
+                      synopsis:
+                        (t?.plot?.plotText?.plainText || '').trim() ||
+                        `${titleName} en el género oficial de IMDb ${expectedEs}.`,
+                      cast: 'Reparto IMDb',
+                      posterUrl,
+                      backdropUrl,
+                      accentTone: 'amber'
+                    });
+                  }
+                  if (mapped.length >= 12) {
+                    return mapped;
+                  }
+                }
+              } catch {
+                // Fall back to Cinemeta below
+              }
+            }
+
+            // Secondary / pagination pages via Cinemeta official IMDb genre index
+            const enc = encodeURIComponent(requestedGenreEn);
+            const [mList, sList] = await Promise.all([
+              fetchCinemetaListSafe(`${base}/movie/top/genre=${enc}${genreSkipSuffix}.json`, 'movie'),
+              fetchCinemetaListSafe(`${base}/series/top/genre=${enc}${genreSkipSuffix}.json`, 'series')
+            ]);
+            return interleaveLists(mList, sList).map(item => ({
+              ...item,
+              genres: item.genres.includes(expectedEs)
+                ? item.genres
+                : [...item.genres, expectedEs]
+            }));
+          }
+        }
         return fetchCinemetaListSafe(`${base}/movie/top${skipSuffix}.json`, 'movie');
+      }
     }
   }
 
@@ -2947,8 +3396,15 @@ async function startServer() {
               i => i.genres.includes('Animación') || i.genres.includes('Anime')
             );
             break;
-          default:
-            pool = combined;
+          default: {
+            if (category.startsWith('imdb_genre:')) {
+              const requestedGenreEn = category.slice('imdb_genre:'.length).trim();
+              const expectedEs = IMDB_GENRE_EN_TO_ES[requestedGenreEn] || requestedGenreEn;
+              pool = combined.filter(i => i.genres.includes(expectedEs));
+            } else {
+              pool = combined;
+            }
+          }
         }
 
         const slice = pool.slice(offset, offset + limit);
@@ -4498,7 +4954,10 @@ Reglas:
     };
   } | null = null;
 
-  const animeSearchCache = new Map<string, { expiresAt: number; items: NativeAnimeItem[] }>();
+  const animeSearchCache = new Map<
+    string,
+    { expiresAt: number; items: NativeAnimeItem[]; hasMore: boolean }
+  >();
   const animeImdbResolveCache = new Map<
     string,
     { expiresAt: number; payload: Record<string, unknown> }
@@ -4582,26 +5041,34 @@ Reglas:
   app.get('/api/anime/search', async (req: Request, res: Response) => {
     const q = String(req.query.q || '').trim().slice(0, 100);
     const rawGenre = String(req.query.genre || '').trim();
+    const page = Math.max(1, Math.min(20, parseInt(String(req.query.page || '1'), 10) || 1));
+    const perPage = Math.max(
+      12,
+      Math.min(36, parseInt(String(req.query.perPage || '24'), 10) || 24)
+    );
     const mappedGenre =
       rawGenre && rawGenre !== 'Todos'
         ? ES_GENRE_TO_ANILIST[rawGenre.toLowerCase()] || rawGenre
         : undefined;
 
     if (!q && !mappedGenre) {
-      res.json({ items: [] });
+      res.json({ items: [], page, hasMore: false });
       return;
     }
 
-    const cacheKey = `${q.toLowerCase()}::${mappedGenre || ''}`;
+    const cacheKey = `${q.toLowerCase()}::${mappedGenre || ''}::p${page}::n${perPage}`;
     const cached = animeSearchCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
-      res.json({ items: cached.items });
+      res.json({ items: cached.items, page, hasMore: cached.hasMore });
       return;
     }
 
     const query = `
-      query SearchAnime($search: String, $genre: String) {
-        Page(page: 1, perPage: 24) {
+      query SearchAnime($search: String, $genre: String, $page: Int, $perPage: Int) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo {
+            hasNextPage
+          }
           media(
             type: ANIME
             isAdult: false
@@ -4630,7 +5097,9 @@ Reglas:
           query,
           variables: {
             search: q || undefined,
-            genre: mappedGenre || undefined
+            genre: mappedGenre || undefined,
+            page,
+            perPage
           }
         })
       });
@@ -4638,21 +5107,28 @@ Reglas:
 
       if (upstream.ok) {
         const json = (await upstream.json()) as {
-          data?: { Page?: { media?: AniListRawMedia[] } };
+          data?: {
+            Page?: {
+              pageInfo?: { hasNextPage?: boolean };
+              media?: AniListRawMedia[];
+            };
+          };
         };
         const items = (json.data?.Page?.media || []).map(mapAniListMedia);
+        const hasMore = Boolean(json.data?.Page?.pageInfo?.hasNextPage) && items.length > 0;
         animeSearchCache.set(cacheKey, {
           expiresAt: Date.now() + 5 * 60 * 1000,
-          items
+          items,
+          hasMore
         });
-        res.json({ items });
+        res.json({ items, page, hasMore });
         return;
       }
     } catch {
       // Fallback empty
     }
 
-    res.json({ items: [] });
+    res.json({ items: [], page, hasMore: false });
   });
 
   app.get('/api/anime/resolve-imdb', async (req: Request, res: Response) => {
@@ -5726,9 +6202,32 @@ Reglas:
     res.send(html);
   });
 
-  // 7. Live IMDb User Reviews Scraper / Resolver
+  // 7. Real Live Featured IMDb User Reviews (Direct IMDb Public GraphQL + JSON-LD Fallback)
+  interface LiveImdbReviewItem {
+    id: string;
+    author: string;
+    date: string;
+    rating: number;
+    headline: string;
+    body: string;
+    helpfulCount: string;
+    spoiler?: boolean;
+  }
+
+  interface CachedImdbReviewsPayload {
+    expiresAt: number;
+    reviews: LiveImdbReviewItem[];
+    ratingCount: number;
+    reviewsTotal: number;
+    officialGenres: string[];
+    source: 'imdb_live' | 'imdb_ldjson' | 'empty';
+  }
+
+  const imdbReviewsCache = new Map<string, CachedImdbReviewsPayload>();
+  const IMDB_REVIEWS_TTL_MS = 1000 * 60 * 30;
+
   app.get('/api/imdb/reviews/:imdbId', async (req: Request, res: Response) => {
-    const cleanId = (req.params.imdbId || '').trim();
+    const cleanId = (req.params.imdbId || '').trim().toLowerCase();
     const title = ((req.query.title as string) || 'este título').trim();
 
     if (!/^tt\d{6,10}$/i.test(cleanId)) {
@@ -5736,6 +6235,154 @@ Reglas:
       return;
     }
 
+    const cached = imdbReviewsCache.get(cleanId);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({
+        reviews: cached.reviews,
+        ratingCount: cached.ratingCount,
+        reviewsTotal: cached.reviewsTotal,
+        officialGenres: cached.officialGenres,
+        source: cached.source
+      });
+      return;
+    }
+
+    // Primary: Direct IMDb Public GraphQL API (real featured user reviews sorted by IMDb Helpfulness Score)
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5500);
+      const query = `query {
+        title(id: "${cleanId}") {
+          ratingsSummary { aggregateRating voteCount }
+          genres { genres { text } }
+          reviews(first: 12, sort: { by: HELPFULNESS_SCORE, order: DESC }) {
+            total
+            edges {
+              node {
+                id
+                author { nickName }
+                authorRating
+                submissionDate
+                spoiler
+                summary { originalText }
+                text { originalText { plainText } }
+                helpfulness { upVotes downVotes }
+              }
+            }
+          }
+        }
+      }`;
+
+      const gqlRes = await fetch('https://api.graphql.imdb.com/', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: IMDB_GQL_HEADERS,
+        body: JSON.stringify({ query })
+      });
+      clearTimeout(timeout);
+
+      if (gqlRes.ok) {
+        const gqlData = (await gqlRes.json()) as {
+          data?: {
+            title?: {
+              ratingsSummary?: { aggregateRating?: number; voteCount?: number };
+              genres?: { genres?: Array<{ text?: string }> };
+              reviews?: {
+                total?: number;
+                edges?: Array<{
+                  node?: {
+                    id?: string;
+                    author?: { nickName?: string };
+                    authorRating?: number | null;
+                    submissionDate?: string;
+                    spoiler?: boolean;
+                    summary?: { originalText?: string };
+                    text?: { originalText?: { plainText?: string } };
+                    helpfulness?: { upVotes?: number; downVotes?: number };
+                  };
+                }>;
+              };
+            };
+          };
+        };
+
+        const titleNode = gqlData.data?.title;
+        if (titleNode) {
+          const officialGenres = normalizeImdbGenresToEs(
+            (titleNode.genres?.genres || []).map(g => String(g?.text || ''))
+          );
+          const edges = titleNode.reviews?.edges || [];
+          const parsedReviews: LiveImdbReviewItem[] = [];
+          const seenIds = new Set<string>();
+
+          for (const edge of edges) {
+            const node = edge?.node;
+            if (!node) continue;
+            const bodyText = String(node.text?.originalText?.plainText || '').trim();
+            if (!bodyText) continue;
+            const revId = String(node.id || `imdb-gql-${cleanId}-${parsedReviews.length + 1}`);
+            if (seenIds.has(revId)) continue;
+            seenIds.add(revId);
+
+            const upVotes = Number(node.helpfulness?.upVotes || 0);
+            const downVotes = Number(node.helpfulness?.downVotes || 0);
+            const totalVotes = upVotes + downVotes;
+            const helpfulLabel =
+              totalVotes > 0
+                ? `${upVotes.toLocaleString('es-ES')} de ${totalVotes.toLocaleString('es-ES')} usuarios de IMDb encontraron útil esta opinión`
+                : 'Opinión destacada de usuario en IMDb';
+
+            const numericRating =
+              typeof node.authorRating === 'number' &&
+              Number.isFinite(node.authorRating) &&
+              node.authorRating > 0
+                ? Math.round(node.authorRating)
+                : 0;
+
+            parsedReviews.push({
+              id: revId,
+              author: String(node.author?.nickName || 'Usuario IMDb').trim(),
+              date: String(node.submissionDate || '').trim() || 'IMDb',
+              rating: numericRating,
+              headline:
+                String(node.summary?.originalText || '').trim() ||
+                `Opinión en IMDb sobre ${title}`,
+              body: bodyText,
+              helpfulCount: helpfulLabel,
+              spoiler: Boolean(node.spoiler)
+            });
+          }
+
+          // Prefer non-spoiler featured reviews first while preserving IMDb's helpfulness order
+          const nonSpoilers = parsedReviews.filter(r => !r.spoiler);
+          const spoilers = parsedReviews.filter(r => r.spoiler);
+          const orderedReviews = [...nonSpoilers, ...spoilers].slice(0, 8);
+
+          const payload: CachedImdbReviewsPayload = {
+            expiresAt: Date.now() + IMDB_REVIEWS_TTL_MS,
+            reviews: orderedReviews,
+            ratingCount: Number(titleNode.ratingsSummary?.voteCount || 0),
+            reviewsTotal: Number(titleNode.reviews?.total || orderedReviews.length),
+            officialGenres,
+            source: orderedReviews.length > 0 ? 'imdb_live' : 'empty'
+          };
+          imdbReviewsCache.set(cleanId, payload);
+
+          res.json({
+            reviews: payload.reviews,
+            ratingCount: payload.ratingCount,
+            reviewsTotal: payload.reviewsTotal,
+            officialGenres: payload.officialGenres,
+            source: payload.source
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to HTML JSON-LD fallback
+    }
+
+    // Secondary Fallback: IMDb Title HTML ld+json featured review
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 4500);
@@ -5754,6 +6401,7 @@ Reglas:
         const ldMatch = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/i);
         if (ldMatch && ldMatch[1]) {
           const parsedLd = JSON.parse(ldMatch[1]) as {
+            genre?: string | string[];
             review?: {
               author?: { name?: string };
               dateCreated?: string;
@@ -5768,31 +6416,43 @@ Reglas:
           };
 
           if (parsedLd.review && parsedLd.review.reviewBody) {
+            const ldGenres = normalizeImdbGenresToEs(
+              Array.isArray(parsedLd.genre)
+                ? parsedLd.genre
+                : parsedLd.genre
+                  ? [parsedLd.genre]
+                  : []
+            );
+            const singleRev: LiveImdbReviewItem = {
+              id: `imdb-ld-${cleanId}-1`,
+              author: parsedLd.review.author?.name || 'Usuario IMDb',
+              date: parsedLd.review.dateCreated || 'IMDb',
+              rating: Number(parsedLd.review.reviewRating?.ratingValue) || 0,
+              headline: parsedLd.review.name || `Opinión destacada en IMDb para ${title}`,
+              body: parsedLd.review.reviewBody,
+              helpfulCount: 'Opinión destacada en IMDb'
+            };
             res.json({
-              reviews: [
-                {
-                  id: `imdb-ld-${cleanId}-1`,
-                  author: parsedLd.review.author?.name || 'Crítico Verificado IMDb',
-                  date: parsedLd.review.dateCreated || '2025',
-                  rating: Number(parsedLd.review.reviewRating?.ratingValue) || 9,
-                  headline: parsedLd.review.name || `Reseña destacada en IMDb para ${title}`,
-                  body: parsedLd.review.reviewBody,
-                  helpfulCount: '342 de 365 personas encontraron útil esta reseña en IMDb'
-                }
-              ],
-              ratingCount: parsedLd.aggregateRating?.ratingCount || 184500
+              reviews: [singleRev],
+              ratingCount: parsedLd.aggregateRating?.ratingCount || 0,
+              reviewsTotal: 1,
+              officialGenres: ldGenres,
+              source: 'imdb_ldjson'
             });
             return;
           }
         }
       }
     } catch {
-      // Fallback below
+      // Honest empty response below
     }
 
     res.json({
       reviews: [],
-      ratingCount: 142000
+      ratingCount: 0,
+      reviewsTotal: 0,
+      officialGenres: [],
+      source: 'empty'
     });
   });
 
@@ -5966,8 +6626,50 @@ Reglas:
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa'
+    });
+    // In AI Studio preview HMR WebSockets are disabled; serve Vite's 5 client runtime exports without opening a doomed WebSocket
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {}
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
     });
     app.use(vite.middlewares);
   } else {

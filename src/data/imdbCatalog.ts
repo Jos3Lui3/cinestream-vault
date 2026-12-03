@@ -13,6 +13,7 @@ export interface ImdbUserReview {
   headline: string;
   body: string;
   helpfulCount: string;
+  spoiler?: boolean;
 }
 
 export type StreamingPlatformId =
@@ -1153,50 +1154,70 @@ export const INITIAL_IMDB_CATALOG: MediaItem[] = [
   }
 ];
 
-export const ALL_GENRES = [
-  'Todos',
-  'Acción',
-  'Ciencia Ficción',
-  'Drama',
-  'Thriller',
-  'Anime',
-  'Documental',
-  'Comedia',
-  'Romance',
-  'Terror',
-  'Crimen',
-  'Misterio',
-  'Fantasía',
-  'Aventura',
-  'Historia'
+// Exact Official IMDb Genre Taxonomy (Spanish UI Label <-> Official IMDb English ID)
+export const IMDB_OFFICIAL_GENRE_PAIRS: ReadonlyArray<{ es: string; en: string }> = [
+  { es: 'Acción', en: 'Action' },
+  { es: 'Aventura', en: 'Adventure' },
+  { es: 'Animación', en: 'Animation' },
+  { es: 'Biografía', en: 'Biography' },
+  { es: 'Comedia', en: 'Comedy' },
+  { es: 'Crimen', en: 'Crime' },
+  { es: 'Documental', en: 'Documentary' },
+  { es: 'Drama', en: 'Drama' },
+  { es: 'Familiar', en: 'Family' },
+  { es: 'Fantasía', en: 'Fantasy' },
+  { es: 'Historia', en: 'History' },
+  { es: 'Terror', en: 'Horror' },
+  { es: 'Música', en: 'Music' },
+  { es: 'Musical', en: 'Musical' },
+  { es: 'Misterio', en: 'Mystery' },
+  { es: 'Romance', en: 'Romance' },
+  { es: 'Ciencia Ficción', en: 'Sci-Fi' },
+  { es: 'Deportes', en: 'Sport' },
+  { es: 'Thriller', en: 'Thriller' },
+  { es: 'Bélico', en: 'War' },
+  { es: 'Western', en: 'Western' }
 ];
 
-export function getReviewsForMedia(item: MediaItem): ImdbUserReview[] {
-  if (item.imdbReviews && item.imdbReviews.length > 0) {
-    return item.imdbReviews;
-  }
-  return [
-    {
-      id: `rev-default-${item.imdbId}-1`,
-      author: 'UsuarioVerificado_IMDb',
-      date: item.year.slice(0, 4) || '2024',
-      rating: Math.min(10, Math.round(parseFloat(item.imdbRating || '8.2') + 0.5)),
-      headline: `Imprescindible dentro del género de ${item.genres[0] || 'cine'} (${item.imdbRating}/10 ★)`,
-      body: `${item.title} destaca por una dirección sólida${
-        item.director ? ` de ${item.director}` : ''
-      } y actuaciones memorables de ${item.cast}. El ritmo mantiene el interés de principio a fin y la ambientación visual luce espectacular tanto en televisión 4K como en dispositivos móviles.`,
-      helpfulCount: '418 de 445 usuarios de IMDb encontraron útil este comentario'
-    },
-    {
-      id: `rev-default-${item.imdbId}-2`,
-      author: 'CinemaClub_Critica',
-      date: '2025',
-      rating: Math.max(7, Math.round(parseFloat(item.imdbRating || '8.0'))),
-      headline: 'Una propuesta absorbente que merece su calificación en IMDb',
-      body: `Una narrativa muy bien construida dentro del catálogo oficial de IMDb (${item.imdbId}). Los personajes tienen peso real y el apartado técnico hace que cada minuto valga la pena.`,
-      helpfulCount: '192 de 210 usuarios de IMDb encontraron útil este comentario'
-    }
-  ];
+export const IMDB_GENRE_ES_TO_EN: Record<string, string> = Object.fromEntries(
+  IMDB_OFFICIAL_GENRE_PAIRS.map(pair => [pair.es, pair.en])
+);
+
+export const IMDB_GENRE_EN_TO_ES: Record<string, string> = {
+  ...Object.fromEntries(IMDB_OFFICIAL_GENRE_PAIRS.map(pair => [pair.en, pair.es])),
+  'Science Fiction': 'Ciencia Ficción',
+  Anime: 'Animación'
+};
+
+export function normalizeImdbGenreLabel(raw: string): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  if (IMDB_GENRE_ES_TO_EN[cleaned]) return cleaned;
+  if (IMDB_GENRE_EN_TO_ES[cleaned]) return IMDB_GENRE_EN_TO_ES[cleaned];
+  const lower = cleaned.toLowerCase();
+  const match = IMDB_OFFICIAL_GENRE_PAIRS.find(
+    p => p.es.toLowerCase() === lower || p.en.toLowerCase() === lower
+  );
+  if (match) return match.es;
+  if (lower === 'anime') return 'Animación';
+  if (lower === 'science fiction' || lower === 'ciencia ficcion') return 'Ciencia Ficción';
+  if (lower === 'suspense' || lower === 'suspenso') return 'Thriller';
+  if (lower === 'guerra' || lower === 'belico') return 'Bélico';
+  if (lower === 'accion') return 'Acción';
+  if (lower === 'animacion') return 'Animación';
+  if (lower === 'biografia') return 'Biografía';
+  if (lower === 'fantasia') return 'Fantasía';
+  if (lower === 'musica') return 'Música';
+  if (lower === 'familia') return 'Familiar';
+  if (lower === 'sports' || lower === 'deporte') return 'Deportes';
+  return cleaned;
+}
+
+export const ALL_GENRES = ['Todos', ...IMDB_OFFICIAL_GENRE_PAIRS.map(p => p.es)];
+
+export function getReviewsForMedia(_item: MediaItem): ImdbUserReview[] {
+  // Never invent fake placeholder reviews; real featured reviews are loaded live from IMDb
+  return [];
 }
 
 export function extractImdbIdFromInput(input: string): string | null {

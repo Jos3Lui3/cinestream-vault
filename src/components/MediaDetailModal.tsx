@@ -109,6 +109,10 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const [isTranslatingSynopsis, setIsTranslatingSynopsis] = useState<boolean>(false);
   const [showTrailer, setShowTrailer] = useState<boolean>(false);
   const [reviews, setReviews] = useState<ImdbUserReview[]>(() => getReviewsForMedia(item));
+  const [isLoadingReviews, setIsLoadingReviews] = useState<boolean>(true);
+  const [reviewsTotal, setReviewsTotal] = useState<number>(0);
+  const [expandedReviews, setExpandedReviews] = useState<Record<string, boolean>>({});
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [selectedSeason, setSelectedSeason] = useState<number>(watchProgress?.season || 1);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(watchProgress?.episode || 1);
   const [isTranslatingReviews, setIsTranslatingReviews] = useState<boolean>(false);
@@ -149,7 +153,11 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     setTranslatedSynopsis(null);
     setIsTranslatingSynopsis(false);
     setShowTrailer(false);
-    setReviews(getReviewsForMedia(item));
+    setReviews([]);
+    setIsLoadingReviews(true);
+    setReviewsTotal(0);
+    setExpandedReviews({});
+    setRevealedSpoilers({});
     setBackdropError(false);
     setIsLoadingSeasons(item.type === 'series');
     setIsLoadingGallery(true);
@@ -166,6 +174,26 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           fetch(`/api/imdb/meta/${item.type}/${item.imdbId}`),
           fetch(`/api/imdb/reviews/${item.imdbId}?title=${encodeURIComponent(item.title)}`)
         ]);
+
+        let revOfficialGenres: string[] = [];
+        if (isMounted && revRes.ok) {
+          const revData = (await revRes.json()) as {
+            reviews?: ImdbUserReview[];
+            reviewsTotal?: number;
+            officialGenres?: string[];
+          };
+          if (Array.isArray(revData.officialGenres) && revData.officialGenres.length > 0) {
+            revOfficialGenres = revData.officialGenres;
+          }
+          if (typeof revData.reviewsTotal === 'number') {
+            setReviewsTotal(revData.reviewsTotal);
+          }
+          const incoming = Array.isArray(revData.reviews) ? revData.reviews : [];
+          setReviews(prev => {
+            const personalNotes = prev.filter(r => r.id.startsWith('user-rev-'));
+            return [...personalNotes, ...incoming];
+          });
+        }
 
         if (isMounted && metaRes.ok) {
           const metaData = await metaRes.json();
@@ -189,11 +217,19 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               ? (metaData.meta.gallery as GalleryPhoto[])
               : undefined;
 
+            const officialGenres =
+              Array.isArray(metaData.meta.genres) && metaData.meta.genres.length > 0
+                ? (metaData.meta.genres as string[])
+                : revOfficialGenres.length > 0
+                  ? revOfficialGenres
+                  : item.genres;
+
             const merged: MediaItem = {
               ...item,
               title: metaData.meta.title || item.title,
               imdbRating: metaData.meta.imdbRating || item.imdbRating,
               year: metaData.meta.year || item.year,
+              genres: officialGenres,
               runtime: metaData.meta.runtime || item.runtime,
               director: metaData.meta.director || item.director,
               writer: metaData.meta.writer || item.writer,
@@ -219,26 +255,16 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               onUpdateCatalogItem(merged);
             }
           }
-        }
-
-        if (isMounted && revRes.ok) {
-          const revData = await revRes.json();
-          if (Array.isArray(revData.reviews) && revData.reviews.length > 0) {
-            setReviews(prev => {
-              const existingIds = new Set(prev.map(r => r.id));
-              const incoming = (revData.reviews as ImdbUserReview[]).filter(
-                r => !existingIds.has(r.id)
-              );
-              return [...incoming, ...prev];
-            });
-          }
+        } else if (isMounted && revOfficialGenres.length > 0) {
+          setHydratedItem(prev => ({ ...prev, genres: revOfficialGenres }));
         }
       } catch {
-        // Keep local curated IMDb metadata & reviews
+        // Keep local IMDb metadata
       } finally {
         if (isMounted) {
           setIsLoadingSeasons(false);
           setIsLoadingGallery(false);
+          setIsLoadingReviews(false);
         }
       }
     };
@@ -288,14 +314,33 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     if (reviews.length === 0) return;
     setIsTranslatingReviews(true);
     try {
-      const cuesPayload = reviews.map((r, idx) => ({
-        id: idx + 1,
-        startTime: '00:00:01,000',
-        endTime: '00:00:05,000',
-        startSeconds: 1,
-        endSeconds: 5,
-        text: `${r.headline} ||| ${r.body}`
-      }));
+      // Translate headline & body cleanly as separate items so delimiters never break on long IMDb reviews
+      const cuesPayload: Array<{
+        id: number;
+        startTime: string;
+        endTime: string;
+        startSeconds: number;
+        endSeconds: number;
+        text: string;
+      }> = [];
+      reviews.forEach((r, idx) => {
+        cuesPayload.push({
+          id: idx * 2 + 1,
+          startTime: '00:00:01,000',
+          endTime: '00:00:05,000',
+          startSeconds: 1,
+          endSeconds: 5,
+          text: r.headline.slice(0, 350)
+        });
+        cuesPayload.push({
+          id: idx * 2 + 2,
+          startTime: '00:00:01,000',
+          endTime: '00:00:05,000',
+          startSeconds: 1,
+          endSeconds: 5,
+          text: r.body.slice(0, 2200)
+        });
+      });
 
       const res = await fetch('/api/subtitles/translate', {
         method: 'POST',
@@ -310,19 +355,19 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.translatedCues)) {
-          const updated = reviews.map((rev, idx) => {
-            const match = data.translatedCues.find(
-              (c: { id: number; text: string }) => c.id === idx + 1
-            );
-            if (!match || !match.text) return rev;
-            const parts = String(match.text).split('|||');
-            return {
+          const byId = new Map<number, string>();
+          for (const c of data.translatedCues as Array<{ id: number; text: string }>) {
+            if (c && typeof c.id === 'number' && c.text) {
+              byId.set(c.id, String(c.text).trim());
+            }
+          }
+          setReviews(prev =>
+            prev.map((rev, idx) => ({
               ...rev,
-              headline: (parts[0] || rev.headline).trim(),
-              body: (parts[1] || parts[0] || rev.body).trim()
-            };
-          });
-          setReviews(updated);
+              headline: byId.get(idx * 2 + 1) || rev.headline,
+              body: byId.get(idx * 2 + 2) || rev.body
+            }))
+          );
         }
       }
     } catch {
@@ -382,8 +427,11 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     ? hydratedItem.backdropUrl || hydratedItem.posterUrl
     : hydratedItem.posterUrl;
 
+  const isTvModeActive =
+    typeof document !== 'undefined' && Boolean(document.querySelector('[data-tv-mode="true"]'));
+
   useEffect(() => {
-    if (!document.querySelector('[data-tv-mode="true"]')) return;
+    if (!isTvModeActive) return;
     const rafId = window.requestAnimationFrame(() => {
       const target =
         modalScrollRef.current?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
@@ -391,7 +439,30 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
       target?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [item.imdbId]);
+  }, [item.imdbId, isTvModeActive]);
+
+  // On Fire TV, pressing Back/Escape while the fullscreen trailer is open closes ONLY the trailer first
+  useEffect(() => {
+    if (!showTrailer || !isTvModeActive) return;
+    const closeTrailer = (e: Event) => {
+      (window as unknown as { __cinestreamBackHandled?: boolean }).__cinestreamBackHandled = true;
+      e.stopImmediatePropagation?.();
+      setShowTrailer(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setShowTrailer(false);
+      }
+    };
+    window.addEventListener('cinestream:tv-back', closeTrailer, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('cinestream:tv-back', closeTrailer, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [showTrailer, isTvModeActive]);
 
   return (
     <div
@@ -640,33 +711,67 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
         {/* BODY SECTIONS: Official Trailer, Photos Showcase, Synopsis, Episodes, Reviews & Similar */}
         <div className="px-4 sm:px-8 pt-6 flex flex-col gap-7">
-          {/* 0. OFFICIAL TRAILER INLINE PLAYER (YouTube No-Cookie) */}
+          {/* 0. OFFICIAL TRAILER PLAYER (100% Fullscreen Overlay on Fire TV, Inline Card on Mobile) */}
           {showTrailer && hydratedItem.trailerYoutubeId && (
-            <div className="bg-[#11141F] border border-amber-500/40 rounded-2xl overflow-hidden shadow-2xl">
-              <div className="px-4 sm:px-5 py-3 bg-[#0C0F18] border-b border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-sm font-bold text-white">
-                  <Clapperboard className="w-4 h-4 text-amber-400" />
-                  <span>Tráiler Oficial — {hydratedItem.title}</span>
+            isTvModeActive ? (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Tráiler Oficial de ${hydratedItem.title}`}
+                className="fixed inset-0 z-[70] w-screen h-screen bg-black flex flex-col overflow-hidden"
+              >
+                <div className="absolute top-0 left-0 right-0 z-20 px-6 py-4 bg-gradient-to-b from-black/90 via-black/45 to-transparent flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5 text-base font-bold text-white drop-shadow">
+                    <Clapperboard className="w-5 h-5 text-amber-400 shrink-0" />
+                    <span className="truncate">Tráiler Oficial — {hydratedItem.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    autoFocus
+                    data-tv-autofocus="true"
+                    onClick={() => setShowTrailer(false)}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-sm font-bold flex items-center gap-2 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>Cerrar Tráiler</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowTrailer(false)}
-                  className="min-h-[34px] px-3 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>Cerrar Tráiler</span>
-                </button>
-              </div>
-              <div className="aspect-video w-full bg-black">
                 <iframe
                   title={`Tráiler Oficial de ${hydratedItem.title}`}
-                  src={`https://www.youtube-nocookie.com/embed/${hydratedItem.trailerYoutubeId}?autoplay=1&rel=0`}
+                  src={`https://www.youtube-nocookie.com/embed/${hydratedItem.trailerYoutubeId}?autoplay=1&rel=0&playsinline=1&fs=1&modestbranding=1`}
+                  tabIndex={-1}
                   className="w-full h-full border-0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                   allowFullScreen
                 />
               </div>
-            </div>
+            ) : (
+              <div className="bg-[#11141F] border border-amber-500/40 rounded-2xl overflow-hidden shadow-2xl">
+                <div className="px-4 sm:px-5 py-3 bg-[#0C0F18] border-b border-slate-800 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Clapperboard className="w-4 h-4 text-amber-400" />
+                    <span>Tráiler Oficial — {hydratedItem.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTrailer(false)}
+                    className="min-h-[34px] px-3 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cerrar Tráiler</span>
+                  </button>
+                </div>
+                <div className="aspect-video w-full bg-black">
+                  <iframe
+                    title={`Tráiler Oficial de ${hydratedItem.title}`}
+                    src={`https://www.youtube-nocookie.com/embed/${hydratedItem.trailerYoutubeId}?autoplay=1&rel=0`}
+                    className="w-full h-full border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
+                </div>
+              </div>
+            )
           )}
 
           {/* 1. IMDb-STYLE PHOTO GALLERY ("Fotos y Escenas de la Película/Serie") */}
@@ -771,6 +876,8 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                       setTranslatedSynopsis(null);
                       return;
                     }
+                    const sourceText = (hydratedItem.synopsis || '').trim().slice(0, 5800);
+                    if (sourceText.length < 2) return;
                     setIsTranslatingSynopsis(true);
                     try {
                       const targetName =
@@ -783,7 +890,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                          text: hydratedItem.synopsis,
+                          text: sourceText,
                           targetLanguage: targetName
                         })
                       });
@@ -1067,40 +1174,44 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               );
             })()}
 
-          {/* 4. IMDb USER REVIEWS & COMMENTS */}
+          {/* 4. REAL LIVE FEATURED IMDb USER REVIEWS & COMMENTS */}
           <div className="bg-[#11141F] border border-slate-800/90 rounded-2xl p-5 flex flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <MessageSquareQuote className="w-5 h-5 text-amber-400" />
                 <div>
                   <h3 className="font-display text-base sm:text-lg font-bold text-white">
-                    Comentarios y Reseñas de IMDb ({reviews.length})
+                    Opiniones Destacadas de IMDb ({reviews.length})
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Valoraciones reales de espectadores sobre {hydratedItem.title}.
+                    {reviewsTotal > 0
+                      ? `Selección real de ${reviewsTotal.toLocaleString('es-ES')} reseñas públicas en IMDb sobre ${hydratedItem.title}.`
+                      : `Opiniones públicas reales de usuarios en IMDb sobre ${hydratedItem.title}.`}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleTranslateReviewsToSpanish}
-                  disabled={isTranslatingReviews}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                >
-                  {isTranslatingReviews ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                      <span>Traduciendo...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Languages className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Traducir Comentarios a Español</span>
-                    </>
-                  )}
-                </button>
+                {reviews.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleTranslateReviewsToSpanish}
+                    disabled={isTranslatingReviews}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {isTranslatingReviews ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                        <span>Traduciendo...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Languages className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Traducir Comentarios a Español</span>
+                      </>
+                    )}
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1168,37 +1279,92 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               </form>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {reviews.map(rev => (
-                <div
-                  key={rev.id}
-                  className="p-4 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-col justify-between gap-3"
-                >
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/30 text-amber-300 font-mono text-xs font-bold flex items-center gap-1">
-                        <Star className="w-3 h-3 fill-current" />
-                        <span>{rev.rating} / 10</span>
-                      </span>
-                      <span className="text-[11px] font-mono text-slate-400">
-                        {rev.author} · {rev.date}
-                      </span>
+            {isLoadingReviews ? (
+              <div className="py-8 flex items-center justify-center gap-2.5 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Cargando opiniones destacadas reales de IMDb...</span>
+              </div>
+            ) : reviews.length === 0 ? (
+              <div className="py-6 px-4 rounded-xl bg-slate-950/70 border border-slate-800/80 text-center text-xs text-slate-400">
+                IMDb todavía no registra opiniones públicas de usuarios para este título. Puedes añadir tu propia nota personal arriba.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {reviews.map(rev => {
+                  const isSpoilerHidden = Boolean(rev.spoiler && !revealedSpoilers[rev.id]);
+                  const isLong = rev.body.length > 440;
+                  const isExpanded = Boolean(expandedReviews[rev.id]);
+                  const displayBody =
+                    isLong && !isExpanded ? `${rev.body.slice(0, 440).trim()}…` : rev.body;
+
+                  return (
+                    <div
+                      key={rev.id}
+                      className="p-4 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          {rev.rating > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/30 text-amber-300 font-mono text-xs font-bold flex items-center gap-1">
+                              <Star className="w-3 h-3 fill-current" />
+                              <span>{rev.rating} / 10</span>
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-300 font-mono text-[11px] font-semibold">
+                              Reseña IMDb
+                            </span>
+                          )}
+                          <span className="text-[11px] font-mono text-slate-400 truncate max-w-[65%]">
+                            {rev.author} · {rev.date}
+                          </span>
+                        </div>
+
+                        <h4 className="font-display text-sm font-bold text-slate-100 leading-snug">
+                          “{rev.headline}”
+                        </h4>
+
+                        {isSpoilerHidden ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedSpoilers(prev => ({ ...prev, [rev.id]: true }))
+                            }
+                            className="self-start mt-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-xs font-semibold text-amber-300 transition-colors"
+                          >
+                            Contiene spoilers · Pulsa para leer
+                          </button>
+                        ) : (
+                          <>
+                            <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+                              {displayBody}
+                            </p>
+                            {isLong && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedReviews(prev => ({
+                                    ...prev,
+                                    [rev.id]: !prev[rev.id]
+                                  }))
+                                }
+                                className="self-start text-[11px] font-semibold text-amber-400 hover:text-amber-300 transition-colors"
+                              >
+                                {isExpanded ? 'Ver menos' : 'Leer reseña completa'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-800/70 flex items-center gap-1.5 text-[11px] text-slate-400">
+                        <ThumbsUp className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>{rev.helpfulCount}</span>
+                      </div>
                     </div>
-
-                    <h4 className="font-display text-sm font-bold text-slate-100 leading-snug">
-                      “{rev.headline}”
-                    </h4>
-
-                    <p className="text-xs text-slate-300 leading-relaxed">{rev.body}</p>
-                  </div>
-
-                  <div className="pt-2.5 border-t border-slate-800/70 flex items-center gap-1.5 text-[11px] text-slate-400">
-                    <ThumbsUp className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>{rev.helpfulCount}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 5. SIMILAR & RECOMMENDED TITLES (Live Paginated IMDb + Same-Saga Engine) */}

@@ -611,6 +611,167 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val scriptTagRegex = Regex(
+        "<script\\b([^>]*)>([\\s\\S]*?)</script>",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+
+    private val embedShieldSnippet = """
+        <script>
+        (function(){
+          try{ window.open = function(){ return null; }; }catch(e){}
+          function purgeScamQr(root){
+            try{
+              var nodes = (root || document).querySelectorAll('div,section,aside,iframe,a');
+              for(var i=0;i<nodes.length;i++){
+                var el = nodes[i];
+                if(!el || !el.parentNode) continue;
+                if(el.id === 'tsGate' || el.id === 'tsWidget' || el.id === 'player' || el.id === 'player_iframe' || el.id === 'player_frame' || el.id === 'vs-bar') continue;
+                if(el.querySelector && el.querySelector('video, #player_iframe, #player_frame, #tsWidget')) continue;
+                var txt = (el.textContent || '').toLowerCase();
+                if(txt.indexOf('not a robot') !== -1 || txt.indexOf('confirm you') !== -1 || txt.indexOf('verify you are human') !== -1 || txt.indexOf('scan qr') !== -1){
+                  el.remove();
+                  continue;
+                }
+                if(el.tagName === 'IFRAME'){
+                  var s = (el.getAttribute('src') || '').toLowerCase();
+                  if(s === 'about:blank' && (el.style.zIndex === '2147483640' || parseInt(el.style.zIndex || '0', 10) > 2000000000)){
+                    el.remove();
+                  }
+                }
+              }
+            }catch(e){}
+          }
+          var obs = new MutationObserver(function(){ purgeScamQr(document); });
+          var startObs = function(){
+            if(document.documentElement){
+              obs.observe(document.documentElement, { childList: true, subtree: true });
+              purgeScamQr(document);
+            }
+          };
+          if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObs);
+          else startObs();
+          setInterval(function(){ purgeScamQr(document); }, 1200);
+        })();
+        </script>
+    """.trimIndent()
+
+    private fun scrubEmbedHtmlIfNeeded(
+        uri: Uri,
+        request: WebResourceRequest,
+        host: String,
+        pathLower: String,
+        fetchDest: String
+    ): WebResourceResponse? {
+        if (!request.method.equals("GET", ignoreCase = true)) return null
+        if (fetchDest != "iframe" && fetchDest != "document") return null
+        // Never touch YouTube, Cloudflare Turnstile, or non-embed paths
+        if (
+            host.contains("youtube") ||
+            host.contains("youtu.be") ||
+            host.contains("cloudflare") ||
+            host.contains("google") ||
+            host.contains("firebase")
+        ) {
+            return null
+        }
+        val looksLikeEmbed = pathLower.contains("/embed/") ||
+            host.contains("vidsrc") ||
+            host.contains("vsrc.") ||
+            host.contains("cloudnestra") ||
+            host.contains("2embed") ||
+            host.contains("autoembed") ||
+            host.contains("multiembed") ||
+            host.contains("superembed") ||
+            host.contains("vidlink")
+        if (!looksLikeEmbed) return null
+
+        var conn: HttpURLConnection? = null
+        return try {
+            val urlStr = uri.toString()
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 8000
+                readTimeout = 10000
+                requestMethod = "GET"
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty(
+                    "Accept",
+                    request.requestHeaders?.get("Accept")
+                        ?: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                )
+                request.requestHeaders?.forEach { (k, v) ->
+                    val kl = k.lowercase()
+                    if (kl == "referer" || kl == "user-agent" || kl == "accept-language" || kl == "origin") {
+                        setRequestProperty(k, v)
+                    }
+                }
+                val cookies = CookieManager.getInstance().getCookie(urlStr)
+                if (!cookies.isNullOrBlank()) {
+                    setRequestProperty("Cookie", cookies)
+                }
+            }
+            val code = conn.responseCode
+            val contentType = conn.contentType?.lowercase() ?: ""
+            if (code !in 200..299 || !contentType.contains("text/html")) {
+                return null
+            }
+            conn.headerFields?.get("Set-Cookie")?.forEach { cookieVal ->
+                if (!cookieVal.isNullOrBlank()) {
+                    CookieManager.getInstance().setCookie(urlStr, cookieVal)
+                }
+            }
+            val rawHtml = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (rawHtml.length < 100 || rawHtml.length > 1_500_000) return null
+
+            val cleanedHtml = scriptTagRegex.replace(rawHtml) { match ->
+                val attrsLower = match.groupValues[1].lowercase()
+                val body = match.groupValues[2]
+                val bodyLower = body.lowercase()
+                val isExternalAdScript = attrsLower.contains("src=") && (
+                    attrsLower.contains("adcheck") ||
+                        attrsLower.contains("disable-devtool") ||
+                        attrsLower.contains("histats") ||
+                        attrsLower.contains("aclib") ||
+                        attrsLower.contains("acscdn") ||
+                        attrsLower.contains("popads") ||
+                        attrsLower.contains("popcash") ||
+                        attrsLower.contains("monetag") ||
+                        attrsLower.contains("adsterra")
+                    )
+                val isInlineAdOrDgaScript =
+                    bodyLower.contains("ad_slot") ||
+                        (bodyLower.contains("unloaded_at") && bodyLower.contains("shown_at")) ||
+                        bodyLower.contains("aclib") ||
+                        bodyLower.contains("acscdn.com") ||
+                        bodyLower.contains("runpop(") ||
+                        bodyLower.contains("histats") ||
+                        bodyLower.contains("disabledevtool") ||
+                        bodyLower.contains("confirm you're not a robot")
+                if (isExternalAdScript || isInlineAdOrDgaScript) "" else match.value
+            }
+
+            val finalHtml = when {
+                cleanedHtml.contains("<head", ignoreCase = true) ->
+                    cleanedHtml.replaceFirst(Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}$embedShieldSnippet" }
+                else -> "$embedShieldSnippet$cleanedHtml"
+            }
+
+            WebResourceResponse(
+                "text/html",
+                "utf-8",
+                200,
+                "OK",
+                mapOf("Cache-Control" to "no-store"),
+                ByteArrayInputStream(finalHtml.toByteArray(Charsets.UTF_8))
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(target: WebView) {
         val settings = target.settings
@@ -652,16 +813,26 @@ class MainActivity : AppCompatActivity() {
                 val fullUrl = uri.toString().lowercase()
                 val pathLower = uri.path?.lowercase() ?: ""
                 val fetchDest = request.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
+                val acceptHeader = request.requestHeaders?.get("Accept")?.lowercase() ?: ""
 
-                // Never interfere with actual video/audio/subtitle streams or HLS chunks
+                // Never interfere with actual video/audio/subtitle streams or HLS/DASH chunks (even with disguised extensions)
                 if (
                     fetchDest == "video" ||
                     fetchDest == "audio" ||
                     fetchDest == "track" ||
+                    acceptHeader.contains("video/") ||
+                    acceptHeader.contains("audio/") ||
+                    acceptHeader.contains("mpegurl") ||
                     SAFE_MEDIA_EXTENSIONS.any { pathLower.endsWith(it) } ||
                     fullUrl.contains(".m3u8") ||
                     fullUrl.contains(".mpd") ||
-                    pathLower.contains("/hls/")
+                    pathLower.contains("/hls/") ||
+                    pathLower.contains("/pl/") ||
+                    pathLower.contains("/pls/") ||
+                    pathLower.contains("/plc/") ||
+                    pathLower.contains("/pli/") ||
+                    pathLower.contains("/seg") ||
+                    pathLower.contains("/chunk")
                 ) {
                     return super.shouldInterceptRequest(view, request)
                 }
@@ -711,6 +882,13 @@ class MainActivity : AppCompatActivity() {
                         ByteArrayInputStream(ByteArray(0))
                     )
                 }
+
+                // Scrub embedded player HTML to remove inline SHA-256 DGA ad loaders, Adcash aclib & Fake-CAPTCHA QR scripts
+                val scrubbedResponse = scrubEmbedHtmlIfNeeded(uri, request, host, pathLower, fetchDest)
+                if (scrubbedResponse != null) {
+                    return scrubbedResponse
+                }
+
                 return super.shouldInterceptRequest(view, request)
             }
 

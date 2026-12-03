@@ -106,12 +106,15 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
   const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
   const [catalogError, setCatalogError] = useState<boolean>(false);
 
-  // Live Search & Genre Filter state
+  // Live Search & Genre Filter state (with progressive "Cargar más" pagination)
   const [searchInput, setSearchInput] = useState<string>('');
   const [activeSearchQuery, setActiveSearchQuery] = useState<string>('');
   const [selectedGenre, setSelectedGenre] = useState<string>('Todos');
   const [searchResults, setSearchResults] = useState<NativeAnimeItem[]>([]);
+  const [searchPage, setSearchPage] = useState<number>(1);
+  const [searchHasMore, setSearchHasMore] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [isLoadingMoreSearch, setIsLoadingMoreSearch] = useState<boolean>(false);
 
   // IMDb/El Sitio Resolution state
   const [resolvingId, setResolvingId] = useState<number | null>(null);
@@ -183,47 +186,85 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
     void fetchNativeCatalog();
   }, [fetchNativeCatalog]);
 
-  // Execute Live Search / Genre Filter against /api/anime/search
-  const runLiveSearch = useCallback(async (queryText: string, genre: string) => {
-    const q = queryText.trim();
-    if (!q && genre === 'Todos') {
-      setSearchResults([]);
-      setIsSearching(false);
-      return;
-    }
-    setIsSearching(true);
-    try {
-      const params = new URLSearchParams();
-      if (q) params.set('q', q);
-      if (genre !== 'Todos') params.set('genre', genre);
-      const res = await fetch(`/api/anime/search?${params.toString()}`);
-      if (res.ok) {
-        const data = (await res.json()) as { items?: NativeAnimeItem[] };
-        setSearchResults(Array.isArray(data.items) ? data.items : []);
-      } else {
+  // Execute Live Search / Genre Filter against /api/anime/search (supports progressive pages)
+  const runLiveSearch = useCallback(
+    async (queryText: string, genre: string, page = 1, append = false) => {
+      const q = queryText.trim();
+      if (!q && genre === 'Todos') {
         setSearchResults([]);
+        setSearchPage(1);
+        setSearchHasMore(false);
+        setIsSearching(false);
+        setIsLoadingMoreSearch(false);
+        return;
       }
-    } catch {
-      setSearchResults([]);
-    } finally {
-      setIsSearching(false);
-    }
-  }, []);
+      if (append) {
+        setIsLoadingMoreSearch(true);
+      } else {
+        setIsSearching(true);
+        setSearchPage(1);
+      }
+      try {
+        const params = new URLSearchParams();
+        if (q) params.set('q', q);
+        if (genre !== 'Todos') params.set('genre', genre);
+        params.set('page', String(page));
+        params.set('perPage', '24');
+        const res = await fetch(`/api/anime/search?${params.toString()}`);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            items?: NativeAnimeItem[];
+            hasMore?: boolean;
+          };
+          const incoming = Array.isArray(data.items) ? data.items : [];
+          if (append) {
+            setSearchResults(prev => {
+              const seen = new Set(prev.map(a => a.anilistId));
+              const uniqueNew = incoming.filter(a => !seen.has(a.anilistId));
+              return [...prev, ...uniqueNew];
+            });
+          } else {
+            setSearchResults(incoming);
+          }
+          setSearchPage(page);
+          setSearchHasMore(Boolean(data.hasMore) && incoming.length > 0);
+        } else if (!append) {
+          setSearchResults([]);
+          setSearchHasMore(false);
+        }
+      } catch {
+        if (!append) {
+          setSearchResults([]);
+          setSearchHasMore(false);
+        }
+      } finally {
+        setIsSearching(false);
+        setIsLoadingMoreSearch(false);
+      }
+    },
+    []
+  );
+
+  const handleLoadMoreSearch = () => {
+    if (isLoadingMoreSearch || !searchHasMore) return;
+    void runLiveSearch(activeSearchQuery, selectedGenre, searchPage + 1, true);
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = searchInput.trim();
     setActiveSearchQuery(cleaned);
-    void runLiveSearch(cleaned, selectedGenre);
+    void runLiveSearch(cleaned, selectedGenre, 1, false);
   };
 
   const handleGenreSelect = (genre: string) => {
     setSelectedGenre(genre);
     if (genre === 'Todos' && !activeSearchQuery) {
       setSearchResults([]);
+      setSearchHasMore(false);
       return;
     }
-    void runLiveSearch(activeSearchQuery, genre);
+    void runLiveSearch(activeSearchQuery, genre, 1, false);
   };
 
   const handleClearSearchAndFilters = () => {
@@ -231,6 +272,8 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
     setActiveSearchQuery('');
     setSelectedGenre('Todos');
     setSearchResults([]);
+    setSearchPage(1);
+    setSearchHasMore(false);
   };
 
   // Pre-verified IMDb Anime items already in catalog (instant zero-latency open)
@@ -739,7 +782,8 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
               ))}
             </div>
           ) : searchResults.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
               {searchResults.map(anime => {
                 const isResolvingThis = resolvingId === anime.anilistId;
                 const imgBroken = Boolean(brokenImages[anime.posterUrl]);
@@ -799,6 +843,26 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                 );
               })}
             </div>
+            {searchHasMore && (
+              <div data-tv-row-group="true" className="flex justify-center pt-4 pb-2">
+                <button
+                  type="button"
+                  onClick={handleLoadMoreSearch}
+                  disabled={isLoadingMoreSearch}
+                  className="min-h-[46px] px-7 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center gap-2 shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
+                >
+                  {isLoadingMoreSearch ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Cargando más anime...</span>
+                    </>
+                  ) : (
+                    <span>Cargar más títulos</span>
+                  )}
+                </button>
+              </div>
+            )}
+            </>
           ) : (
             <div className="p-8 rounded-2xl bg-[#11141E] border border-slate-800 text-center flex flex-col items-center gap-3">
               <p className="text-sm text-slate-300">

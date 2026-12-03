@@ -72,7 +72,7 @@ function findSpatialNext(
   let bestScore = Number.POSITIVE_INFINITY;
 
   for (const el of candidates) {
-    if (el === current) continue;
+    if (el === current || el.contains(current) || current.contains(el)) continue;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
@@ -110,8 +110,49 @@ function findSpatialNext(
   return best;
 }
 
+function findHorizontalScroller(el: HTMLElement): HTMLElement | null {
+  let parent: HTMLElement | null = el.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    if (parent.scrollWidth > parent.clientWidth + 8) {
+      const overflowX = getComputedStyle(parent).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') {
+        return parent;
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
+
+function centerHorizontallyInScroller(el: HTMLElement, scroller: HTMLElement): void {
+  const scrollerRect = scroller.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  const elOffsetInside = elRect.left - scrollerRect.left + scroller.scrollLeft;
+  const targetLeft = Math.max(
+    0,
+    Math.min(maxScroll, Math.round(elOffsetInside - (scroller.clientWidth - elRect.width) / 2))
+  );
+
+  // Override CSS `scroll-smooth` synchronously so older Fire OS WebView never stalls at the right edge
+  const prevBehavior = scroller.style.scrollBehavior;
+  scroller.style.scrollBehavior = 'auto';
+  scroller.scrollLeft = targetLeft;
+  scroller.style.scrollBehavior = prevBehavior;
+}
+
 function focusElementCentered(el: HTMLElement, centerRowVertically: boolean): void {
   el.focus({ preventScroll: true });
+
+  const hScroller = !el.closest('[data-tv-rail="true"]') ? findHorizontalScroller(el) : null;
+  if (hScroller) {
+    centerHorizontallyInScroller(el, hScroller);
+  }
+
+  if (!centerRowVertically && hScroller) {
+    // Moving Left/Right inside a carousel: keep the vertical viewport rock-steady and let exact scrollLeft drive the strip
+    return;
+  }
 
   const rowSection = centerRowVertically
     ? el.closest<HTMLElement>('[data-tv-row-section="true"], [data-tv-row-group="true"]')
@@ -120,16 +161,20 @@ function focusElementCentered(el: HTMLElement, centerRowVertically: boolean): vo
   try {
     if (rowSection && !el.closest('[data-tv-rail="true"]')) {
       rowSection.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-      el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
-    } else {
+      if (hScroller) {
+        centerHorizontallyInScroller(el, hScroller);
+      }
+    } else if (!hScroller) {
       el.scrollIntoView({
         block: centerRowVertically ? 'center' : 'nearest',
-        inline: 'center',
+        inline: 'nearest',
         behavior: 'smooth'
       });
     }
   } catch {
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    if (!hScroller) {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
   }
 }
 
@@ -425,8 +470,38 @@ export function useTvDpadNavigation({
           const groupIdx = allRowGroups.indexOf(currentRowGroup);
           const targetGroupIdx = e.key === 'ArrowDown' ? groupIdx + 1 : groupIdx - 1;
 
+          // Check whether there is a closer non-row-group element (like a CSS grid of cards or Cargar más button)
+          // strictly between the current row group and the next row group (or after the last row group).
+          const curGroupRect = currentRowGroup.getBoundingClientRect();
+          const outsideCandidates = focusables.filter(
+            el =>
+              !currentRowGroup.contains(el) &&
+              (scopeRoot !== document.body || !el.closest('[data-tv-rail="true"]'))
+          );
+          const spatialBetweenOrBeyond = findSpatialNext(activeEl, outsideCandidates, e.key);
+
           if (targetGroupIdx >= 0 && targetGroupIdx < allRowGroups.length) {
             const targetGroup = allRowGroups[targetGroupIdx];
+            const targetGroupRect = targetGroup.getBoundingClientRect();
+
+            // If a grid item sits strictly between currentRowGroup and targetGroup, jump to that grid item instead of skipping over it!
+            if (spatialBetweenOrBeyond && !targetGroup.contains(spatialBetweenOrBeyond)) {
+              const spRect = spatialBetweenOrBeyond.getBoundingClientRect();
+              const isBetweenDown =
+                e.key === 'ArrowDown' &&
+                spRect.top >= curGroupRect.bottom - 12 &&
+                spRect.bottom <= targetGroupRect.top + 12;
+              const isBetweenUp =
+                e.key === 'ArrowUp' &&
+                spRect.bottom <= curGroupRect.top + 12 &&
+                spRect.top >= targetGroupRect.bottom - 12;
+              if (isBetweenDown || isBetweenUp) {
+                e.preventDefault();
+                focusElementCentered(spatialBetweenOrBeyond, true);
+                return;
+              }
+            }
+
             const targetItems = getVisibleFocusables(targetGroup);
             if (targetItems.length > 0) {
               // Pick the card in the target row closest horizontally to current card (preferring visible cards)
@@ -457,7 +532,14 @@ export function useTvDpadNavigation({
               return;
             }
           }
-          // Already at top/bottom row group: stay cleanly inside row instead of jumping randomly
+
+          // No next/previous row-group: fall through to spatial navigation so grids/buttons below a filter bar are ALWAYS reachable!
+          if (spatialBetweenOrBeyond) {
+            e.preventDefault();
+            focusElementCentered(spatialBetweenOrBeyond, true);
+            return;
+          }
+
           e.preventDefault();
           return;
         }

@@ -1,0 +1,77 @@
+export interface ChangelogEntry {
+  version: string;
+  versionCode: number;
+  date: string;
+  title: string;
+  isCurrent?: boolean;
+  highlights: string[];
+}
+
+export const APP_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.0.8',
+    versionCode: 9,
+    date: 'Dic 2026',
+    title: 'Gran actualización de navegación TV, IMDb real y carga progresiva',
+    isCurrent: true,
+    highlights: [
+      'Selector de Sagas corregido: el cursor recorre todos los títulos sin quedarse trabado arriba.',
+      'Botón Atrás inteligente: al volver desde Sagas o cualquier categoría regresa a la misma sección en el menú lateral.',
+      'Filtro de géneros en Anime reparado: ahora bajas desde los géneros directo hacia los títulos filtrados.',
+      'Botón «Cargar más» progresivo en IMDb Top, filtros por género, Anime y categorías para explorar cientos de títulos sin saturar la memoria.',
+      'Barra de reproducción en Fire TV limpia y totalmente navegable: botón «Salir» y «Cambiar Servidor» accesibles con el control y sin el ajuste de Escudo en pantalla.',
+      'Selector de episodios en series con botones «Cerrar» y «Atrás» que regresan a la reproducción sin cortarla.',
+      'Opiniones destacadas reales de IMDb con aviso de spoilers y géneros oficiales de IMDb sincronizados.',
+      'Traducción instantánea de fichas y sinopsis en menos de un segundo.',
+      'Botones Anterior y Siguiente en el banner principal de Fire TV y desplazamiento sincronizado en carruseles.',
+      'Tráiler oficial a pantalla completa en Fire TV y escudo reforzado contra superposiciones QR.',
+      'Nuevo icono «Cinta Dorada» con banner HD para Fire TV y comparativa «Origen → Actual» en Ajustes.',
+      'Registro de cambios integrado dentro de La App.',
+    ],
+  },
+  {
+    version: '1.0.7',
+    versionCode: 8,
+    date: 'Nov 2026',
+    title: 'Estabilidad Fire TV y vinculación QR mejorada',
+    highlights: [
+      'Mejoras de rendimiento y control en el reproductor de video de Fire TV.',
+      'Sincronización de cuenta Google mediante código QR más rápida desde el teléfono.',
+      'Número de versión visible en el menú lateral y en Ajustes.',
+    ],
+  },
+  {
+    version: '1.0.6',
+    versionCode: 7,
+    date: 'Oct 2026',
+    title: 'Reproductor TV inmersivo, Anime y Sagas',
+    highlights: [
+      'Reproductor a pantalla completa sin marcos en televisores.',
+      'Hub dedicado de Anime con búsqueda, tendencias y temporadas.',
+      'Sección de Sagas cinematográficas organizadas por niveles y colecciones.',
+      'Modo Niños protegido con PIN parental.',
+    ],
+  },
+  {
+    version: '1.0.5',
+    versionCode: 6,
+    date: 'Sep 2026',
+    title: 'Bóveda sincronizada en la nube y perfiles',
+    highlights: [
+      'Sincronización en la nube con cifrado para historial, progreso y listas personalizadas.',
+      'Soporte de múltiples perfiles familiares con preferencias de subtítulos independientes.',
+      'Envío directo «Ver en mi TV» desde el celular hacia la pantalla grande.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    versionCode: 1,
+    date: 'Ago 2026',
+    title: 'Lanzamiento inicial de La App',
+    highlights: [
+      'Catálogo completo conectado a IMDb con películas, series y búsqueda instantánea.',
+      'Reproductor multi-servidor con subtítulos en español e inglés.',
+      'Aplicación web instalable (PWA) y versión nativa universal para Android y Fire TV.',
+    ],
+  },
+];

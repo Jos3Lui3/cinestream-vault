@@ -11,6 +11,7 @@ import {
   Info,
   Layers,
   Link2,
+  Loader2,
   Lock,
   LockOpen,
   MoreVertical,
@@ -30,8 +31,10 @@ import {
   ALL_GENRES,
   extractImdbIdFromInput,
   HERO_MEDIA_IMAGE,
+  IMDB_GENRE_ES_TO_EN,
   INITIAL_IMDB_CATALOG,
   MediaItem,
+  normalizeImdbGenreLabel,
   POPULAR_STREAMING_SERVICES,
   StreamingPlatformId
 } from './data/imdbCatalog';
@@ -501,13 +504,19 @@ export default function App() {
   });
   const [isTvMode, setIsTvMode] = useState<boolean>(() => detectHardwareFireTv());
 
-  // Catalog Filters for Trending Explorer Tab
+  // Catalog Filters for Trending Explorer Tab (with progressive "Cargar más" pagination)
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
   const [selectedGenre, setSelectedGenre] = useState<string>('Todos');
+  const [liveGenreItems, setLiveGenreItems] = useState<MediaItem[]>([]);
+  const [liveGenreNextOffset, setLiveGenreNextOffset] = useState<number>(0);
+  const [liveGenreHasMore, setLiveGenreHasMore] = useState<boolean>(false);
+  const [isLoadingGenreItems, setIsLoadingGenreItems] = useState<boolean>(false);
+  const [isLoadingMoreGenreItems, setIsLoadingMoreGenreItems] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'trending' | 'rating' | 'year'>('trending');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
   const [quickImdbInput, setQuickImdbInput] = useState<string>('');
   const [isQuickResolving, setIsQuickResolving] = useState<boolean>(false);
+  const heroManualPauseUntilRef = useRef<number>(0);
 
   // Active Modals: Detail Sheet (IMDb Info + Reviews) & Video Player
   const [selectedDetailItem, setSelectedDetailItem] = useState<MediaItem | null>(null);
@@ -1288,16 +1297,117 @@ export default function App() {
   const heroItems = (filteredHeroPool.length > 0 ? filteredHeroPool : catalog.slice(0, 8)).slice(0, 10);
   const currentHeroItem = heroItems[heroIndex % Math.max(1, heroItems.length)] || catalog[0];
 
-  // Auto-advance Hero Carousel every 8 seconds when on Explore tab and no modal is open
+  const stepHeroSlide = useCallback(
+    (delta: number) => {
+      heroManualPauseUntilRef.current = Date.now() + 15000;
+      setHeroIndex(prev => (prev + delta + heroItems.length) % Math.max(1, heroItems.length));
+    },
+    [heroItems.length]
+  );
+
+  // Auto-advance Hero Carousel every 8 seconds when on Explore tab and no modal is open (pauses after manual navigation)
   useEffect(() => {
     if (activeTab !== 'explore' || activePlayerItem || selectedDetailItem || isImdbModalOpen) {
       return;
     }
     const timer = setInterval(() => {
+      if (Date.now() < heroManualPauseUntilRef.current) return;
       setHeroIndex(prev => (prev + 1) % Math.max(1, heroItems.length));
     }, 8000);
     return () => clearInterval(timer);
   }, [activeTab, activePlayerItem, selectedDetailItem, isImdbModalOpen, heroItems.length]);
+
+  const resolveExplorerFeedCategory = useCallback((): string => {
+    if (selectedGenre !== 'Todos') {
+      const imdbGenreEn = IMDB_GENRE_ES_TO_EN[selectedGenre];
+      if (imdbGenreEn) return `imdb_genre:${imdbGenreEn}`;
+    }
+    if (typeFilter === 'movie') return 'trending_movies';
+    if (typeFilter === 'series') return 'trending_series';
+    return 'top_imdb';
+  }, [selectedGenre, typeFilter]);
+
+  // Live official IMDb feed (progressive 24-item pages) for IMDb Top / Explorer tab across Todos + every official IMDb genre
+  useEffect(() => {
+    if (activeTab !== 'trending') {
+      return;
+    }
+    const feedCategory = resolveExplorerFeedCategory();
+    let cancelled = false;
+    setIsLoadingGenreItems(true);
+    setLiveGenreNextOffset(0);
+    setLiveGenreHasMore(false);
+
+    const loadInitialFeed = async () => {
+      try {
+        const res = await fetch(
+          `/api/catalog/feed?category=${encodeURIComponent(feedCategory)}&offset=0&limit=24`
+        );
+        if (!cancelled && res.ok) {
+          const data = (await res.json()) as {
+            items?: MediaItem[];
+            nextOffset?: number;
+            hasMore?: boolean;
+          };
+          const incoming = Array.isArray(data.items) ? data.items : [];
+          setLiveGenreItems(incoming);
+          setLiveGenreNextOffset(
+            typeof data.nextOffset === 'number' ? data.nextOffset : incoming.length
+          );
+          setLiveGenreHasMore(Boolean(data.hasMore) && incoming.length > 0);
+        }
+      } catch {
+        if (!cancelled) {
+          setLiveGenreItems([]);
+          setLiveGenreHasMore(false);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingGenreItems(false);
+      }
+    };
+    void loadInitialFeed();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, resolveExplorerFeedCategory]);
+
+  const handleLoadMoreExplorerItems = useCallback(async () => {
+    if (isLoadingMoreGenreItems || !liveGenreHasMore) return;
+    const feedCategory = resolveExplorerFeedCategory();
+    setIsLoadingMoreGenreItems(true);
+    try {
+      const res = await fetch(
+        `/api/catalog/feed?category=${encodeURIComponent(feedCategory)}&offset=${liveGenreNextOffset}&limit=24`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          items?: MediaItem[];
+          nextOffset?: number;
+          hasMore?: boolean;
+        };
+        const incoming = Array.isArray(data.items) ? data.items : [];
+        if (incoming.length > 0) {
+          setLiveGenreItems(prev => {
+            const seen = new Set(prev.map(i => i.imdbId));
+            const uniqueNew = incoming.filter(i => !seen.has(i.imdbId));
+            return [...prev, ...uniqueNew];
+          });
+        }
+        setLiveGenreNextOffset(
+          typeof data.nextOffset === 'number'
+            ? data.nextOffset
+            : liveGenreNextOffset + incoming.length
+        );
+        setLiveGenreHasMore(Boolean(data.hasMore) && incoming.length > 0);
+      } else {
+        setLiveGenreHasMore(false);
+      }
+    } catch {
+      // Allow manual retry
+    } finally {
+      setIsLoadingMoreGenreItems(false);
+    }
+  }, [isLoadingMoreGenreItems, liveGenreHasMore, liveGenreNextOffset, resolveExplorerFeedCategory]);
 
   useEffect(() => {
     try {
@@ -2344,11 +2454,43 @@ export default function App() {
       i.genres.includes('Misterio')
   );
 
-  // Filtered & sorted catalog for the full Explorer / Trending view
-  const filteredCatalog = profileVisibleCatalog
+  // Filtered & sorted catalog for the full Explorer / Trending view (merges live official IMDb feed progressively)
+  const explorerSourceCatalog = useMemo(() => {
+    if (liveGenreItems.length === 0) {
+      return profileVisibleCatalog;
+    }
+    const filteredLive = activeProfile?.isKidsMode
+      ? liveGenreItems.filter(item => isItemAllowedInKidsMode(item.genres, item.contentRating))
+      : liveGenreItems;
+    const seen = new Set<string>();
+    const merged: MediaItem[] = [];
+    for (const item of filteredLive) {
+      if (!seen.has(item.imdbId)) {
+        seen.add(item.imdbId);
+        merged.push(item);
+      }
+    }
+    for (const item of profileVisibleCatalog) {
+      const genreMatches =
+        selectedGenre === 'Todos' ||
+        item.genres.some(g => normalizeImdbGenreLabel(g) === selectedGenre);
+      if (!seen.has(item.imdbId) && genreMatches) {
+        seen.add(item.imdbId);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [activeProfile?.isKidsMode, liveGenreItems, profileVisibleCatalog, selectedGenre]);
+
+  const filteredCatalog = explorerSourceCatalog
     .filter(item => {
       if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-      if (selectedGenre !== 'Todos' && !item.genres.includes(selectedGenre)) return false;
+      if (
+        selectedGenre !== 'Todos' &&
+        !item.genres.some(g => normalizeImdbGenreLabel(g) === selectedGenre)
+      ) {
+        return false;
+      }
       if (catalogSearch.trim()) {
         const q = catalogSearch.toLowerCase();
         const matchTitle = item.title.toLowerCase().includes(q);
@@ -2365,6 +2507,10 @@ export default function App() {
       }
       if (sortBy === 'year') {
         return (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0);
+      }
+      if (selectedGenre !== 'Todos' && liveGenreItems.length > 0) {
+        // Preserve IMDb official popularity order for live genre results
+        return 0;
       }
       return (a.trendingRank || 99) - (b.trendingRank || 99);
     });
@@ -2676,7 +2822,7 @@ export default function App() {
 
         {/* TAB 1: HOME MENU (Hero + Swimlanes OR Endless Category Grid OR Movie Sagas Tree) */}
         {activeTab === 'explore' && activeSagasView.open && (
-          <div data-tv-subview="true">
+          <div>
             <SagasHubView
               sagas={allSagas}
               initialSagaId={activeSagasView.initialSagaId}
@@ -2809,11 +2955,23 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Primary Rounded White "Watch" CTA + Secondary "IMDb Info & Reviews" CTA */}
+                {/* Primary Rounded White "Watch" CTA + Secondary "IMDb Info & Reviews" CTA (+ Fire TV Prev/Next Carousel Controls) */}
                 <div
                   data-tv-row-group="true"
                   className="flex flex-wrap items-center justify-center gap-3 pt-1"
                 >
+                  {isTvMode && heroItems.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => stepHeroSlide(-1)}
+                      aria-label="Anterior destacado"
+                      title="Anterior destacado"
+                      className="min-h-[48px] min-w-[48px] px-3.5 py-3 rounded-full bg-black/70 hover:bg-black/90 border border-white/25 text-white font-semibold text-xs flex items-center justify-center gap-1 backdrop-blur-md transition-colors shrink-0"
+                    >
+                      <ChevronLeft className="w-5 h-5 text-amber-400" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     data-tv-autofocus={isTvMode ? 'true' : undefined}
@@ -2832,10 +2990,43 @@ export default function App() {
                     <Info className="w-4 h-4 text-amber-400" />
                     <span>{t.home.moreDetails}</span>
                   </button>
+
+                  {isTvMode && heroItems.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => stepHeroSlide(1)}
+                      aria-label="Siguiente destacado"
+                      title="Siguiente destacado"
+                      className="min-h-[48px] min-w-[48px] px-3.5 py-3 rounded-full bg-black/70 hover:bg-black/90 border border-white/25 text-white font-semibold text-xs flex items-center justify-center gap-1 backdrop-blur-md transition-colors shrink-0"
+                    >
+                      <ChevronRight className="w-5 h-5 text-amber-400" />
+                    </button>
+                  )}
                 </div>
 
-                {/* Carousel Pagination Dots (Hidden on Fire TV so D-pad doesn't stop on tiny dots) */}
-                {!isTvMode && (
+                {/* Carousel Pagination Dots (Interactive on Mobile/Desktop; clean non-focusable indicator + counter on Fire TV) */}
+                {isTvMode ? (
+                  heroItems.length > 1 && (
+                    <div className="flex items-center justify-center gap-2.5 pt-1.5" aria-hidden="true">
+                      <div className="flex items-center gap-1.5">
+                        {heroItems.map((hItem, idx) => {
+                          const isActive = idx === heroIndex % heroItems.length;
+                          return (
+                            <span
+                              key={hItem.imdbId}
+                              className={`h-2 rounded-full transition-all ${
+                                isActive ? 'w-6 bg-amber-400' : 'w-2 bg-white/35'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-300 bg-black/50 px-2 py-0.5 rounded-full border border-white/10">
+                        {(heroIndex % heroItems.length) + 1} / {heroItems.length}
+                      </span>
+                    </div>
+                  )
+                ) : (
                   <div className="flex items-center justify-center gap-2 pt-2">
                     {heroItems.map((hItem, idx) => {
                       const isActive = idx === heroIndex;
@@ -2843,7 +3034,10 @@ export default function App() {
                         <button
                           key={hItem.imdbId}
                           type="button"
-                          onClick={() => setHeroIndex(idx)}
+                          onClick={() => {
+                            heroManualPauseUntilRef.current = Date.now() + 15000;
+                            setHeroIndex(idx);
+                          }}
                           aria-label={`Mostrar ${hItem.title}`}
                           className={`h-2.5 rounded-full transition-all ${
                             isActive
@@ -3583,9 +3777,12 @@ export default function App() {
               </div>
             </div>
 
-            {/* Filter Row */}
+            {/* Filter Row (Official IMDb Genres with Live IMDb Sync) */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div
+                data-tv-row-group="true"
+                className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none"
+              >
                 {ALL_GENRES.map(genre => (
                   <button
                     key={genre}
@@ -3614,6 +3811,21 @@ export default function App() {
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-400">
+              <span className="flex items-center gap-2">
+                {isLoadingGenreItems && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                )}
+                <span>
+                  {isLoadingGenreItems
+                    ? `Cargando catálogo oficial de IMDb${selectedGenre !== 'Todos' ? ` para ${selectedGenre}` : ''}...`
+                    : selectedGenre !== 'Todos'
+                      ? `Género oficial IMDb: ${selectedGenre} (${filteredCatalog.length}${liveGenreHasMore ? '+' : ''} títulos)`
+                      : `Catálogo IMDb (${filteredCatalog.length}${liveGenreHasMore ? '+' : ''} títulos)`}
+                </span>
+              </span>
+            </div>
+
             {/* Clean Poster Grid matching Flix Vision aesthetic */}
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
               {filteredCatalog.map(item => (
@@ -3621,8 +3833,8 @@ export default function App() {
                   key={item.imdbId}
                   tvImdbId={item.imdbId}
                   ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
-                  onClick={() => setSelectedDetailItem(item)}
-                  onLongPress={() => setQuickActionsItem(item)}
+                  onClick={() => handleSelectLiveMedia(item)}
+                  onLongPress={() => handleQuickActionsLiveMedia(item)}
                   className="group text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
                 >
                   <div className="w-full rounded-2xl overflow-hidden border border-white/10 group-hover:border-amber-400/70 shadow-lg transition-all">
@@ -3644,6 +3856,26 @@ export default function App() {
                 </LongPressCard>
               ))}
             </div>
+
+            {liveGenreHasMore && !catalogSearch.trim() && (
+              <div data-tv-row-group="true" className="flex justify-center pt-4 pb-2">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMoreExplorerItems()}
+                  disabled={isLoadingMoreGenreItems}
+                  className="min-h-[48px] px-7 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center gap-2 shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
+                >
+                  {isLoadingMoreGenreItems ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Cargando más títulos...</span>
+                    </>
+                  ) : (
+                    <span>Cargar más títulos</span>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

@@ -22,7 +22,8 @@ import {
   Tv,
   Upload,
   Volume2,
-  VolumeX
+  VolumeX,
+  X
 } from 'lucide-react';
 import {
   buildVidSrcEmbedUrl,
@@ -733,7 +734,72 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   // TV Mode Fullscreen HUD & Episodes Drawer State
   const [showTvHud, setShowTvHud] = useState<boolean>(true);
   const [showTvEpisodesDrawer, setShowTvEpisodesDrawer] = useState<boolean>(false);
+  const [tvBrowsingSeason, setTvBrowsingSeason] = useState<number>(season);
   const tvHudHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tvEpisodesDrawerRef = useRef<HTMLDivElement | null>(null);
+  const tvEpisodesTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const tvDrawerEpisodes: EpisodeInfo[] =
+    liveSeasonsMap &&
+    Array.isArray(liveSeasonsMap[tvBrowsingSeason]) &&
+    liveSeasonsMap[tvBrowsingSeason].length > 0
+      ? [...liveSeasonsMap[tvBrowsingSeason]].sort((a, b) => a.episode - b.episode)
+      : Array.from({ length: 10 }, (_, idx) => ({
+          episode: idx + 1,
+          title: `Episodio ${idx + 1}`,
+          duration: '52m'
+        }));
+
+  const closeTvEpisodesDrawer = () => {
+    setShowTvEpisodesDrawer(false);
+    window.requestAnimationFrame(() => {
+      tvEpisodesTriggerRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  // Sync browsed season and move Fire TV D-pad focus into the episodes drawer when opened
+  useEffect(() => {
+    if (!isTvMode || !showTvEpisodesDrawer) return;
+    setTvBrowsingSeason(season);
+    const rafId = window.requestAnimationFrame(() => {
+      const target =
+        tvEpisodesDrawerRef.current?.querySelector<HTMLElement>('[data-tv-active-episode="true"]') ||
+        tvEpisodesDrawerRef.current?.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
+        tvEpisodesDrawerRef.current?.querySelector<HTMLElement>('button:not([disabled])');
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isTvMode, showTvEpisodesDrawer, season]);
+
+  // Intercept Fire TV physical Back / Escape while Episodes drawer is open so it closes ONLY the drawer and returns to playback
+  useEffect(() => {
+    if (!isTvMode || !showTvEpisodesDrawer) return;
+    const handleBack = (e: Event) => {
+      (window as unknown as { __cinestreamBackHandled?: boolean }).__cinestreamBackHandled = true;
+      e.stopImmediatePropagation?.();
+      closeTvEpisodesDrawer();
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' ||
+        e.key === 'Backspace' ||
+        e.key === 'BrowserBack' ||
+        e.key === 'GoBack'
+      ) {
+        (window as unknown as { __cinestreamBackHandled?: boolean }).__cinestreamBackHandled = true;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeTvEpisodesDrawer();
+      }
+    };
+    window.addEventListener('cinestream:tv-back', handleBack, true);
+    window.addEventListener('keydown', handleKey, true);
+    return () => {
+      window.removeEventListener('cinestream:tv-back', handleBack, true);
+      window.removeEventListener('keydown', handleKey, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTvMode, showTvEpisodesDrawer]);
 
   const revealTvHud = () => {
     setShowTvHud(true);
@@ -934,39 +1000,50 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Optional Clean Series Episodes Overlay Drawer */}
+        {/* Optional Clean Series Episodes Overlay Drawer (scoped dialog so D-pad & Back stay inside drawer) */}
         {showTvEpisodesDrawer && item.type === 'series' && (
-          <div className="absolute inset-x-8 bottom-28 z-30 max-h-[55vh] rounded-2xl bg-[#0D1018]/95 border border-white/15 p-5 shadow-2xl flex flex-col gap-4 overflow-hidden">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="font-display text-lg font-bold text-white">
-                Episodios · {item.title} (T{season})
-              </h3>
+          <div
+            ref={tvEpisodesDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Selector de temporadas y episodios de ${item.title}`}
+            className="absolute inset-x-8 bottom-28 z-30 max-h-[60vh] rounded-2xl bg-[#0D1018]/95 border border-white/15 p-5 shadow-2xl flex flex-col gap-4 overflow-hidden backdrop-blur-md"
+          >
+            <div
+              data-tv-row-section="true"
+              data-tv-row-group="true"
+              className="flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-bold text-white truncate">
+                  Temporada {tvBrowsingSeason} · {item.title}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Reproduciendo T{season}:E{episode} · Pulsa «Atrás» o «Cerrar» para volver al video
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowTvEpisodesDrawer(false)}
-                className="min-h-[42px] px-4 py-1.5 rounded-xl bg-slate-800 text-white text-xs font-bold"
+                onClick={closeTvEpisodesDrawer}
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
               >
-                Cerrar Episodios
+                <X className="w-4 h-4 text-amber-400" />
+                <span>Cerrar</span>
               </button>
             </div>
 
             <div
+              data-tv-row-section="true"
               data-tv-row-group="true"
-              className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none"
+              className="flex items-center gap-2 overflow-x-auto py-1 px-1 scrollbar-none"
             >
               {availableSeasons.map(sNum => (
                 <button
                   key={sNum}
                   type="button"
-                  onClick={() => {
-                    setSeason(sNum);
-                    setEpisode(1);
-                    setElapsedSeconds(0);
-                    setResumeStartAt(0);
-                    setIframeKey(prev => prev + 1);
-                  }}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 ${
-                    season === sNum
+                  onClick={() => setTvBrowsingSeason(sNum)}
+                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    tvBrowsingSeason === sNum
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-900 border border-slate-700 text-slate-200'
                   }`}
@@ -977,30 +1054,39 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             </div>
 
             <div
+              data-tv-row-section="true"
               data-tv-row-group="true"
-              className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none"
+              className="flex items-stretch gap-3 overflow-x-auto py-2 px-1 scrollbar-none"
             >
-              {currentSeasonEpisodes.map(ep => {
-                const isActiveEp = ep.episode === episode;
+              {tvDrawerEpisodes.map(ep => {
+                const isActiveEp = tvBrowsingSeason === season && ep.episode === episode;
                 return (
                   <button
-                    key={ep.episode}
+                    key={`${tvBrowsingSeason}-${ep.episode}`}
                     type="button"
+                    data-tv-active-episode={isActiveEp ? 'true' : undefined}
+                    data-tv-autofocus={ep.episode === 1 ? 'true' : undefined}
                     onClick={() => {
-                      setEpisode(ep.episode);
-                      setElapsedSeconds(0);
-                      setResumeStartAt(0);
-                      setIframeKey(prev => prev + 1);
-                      setShowTvEpisodesDrawer(false);
+                      const changingEpisode =
+                        tvBrowsingSeason !== season || ep.episode !== episode;
+                      if (changingEpisode) {
+                        setSeason(tvBrowsingSeason);
+                        setEpisode(ep.episode);
+                        setElapsedSeconds(0);
+                        setResumeStartAt(0);
+                        setIframeKey(prev => prev + 1);
+                      }
+                      closeTvEpisodesDrawer();
                     }}
-                    className={`min-w-[200px] max-w-[220px] p-3.5 rounded-xl border text-left shrink-0 flex flex-col gap-1 ${
+                    className={`min-w-[200px] max-w-[220px] p-3.5 rounded-xl border text-left shrink-0 flex flex-col gap-1 transition-colors ${
                       isActiveEp
                         ? 'bg-amber-500/20 border-amber-400 text-white'
                         : 'bg-slate-900/90 border-slate-700 text-slate-200'
                     }`}
                   >
                     <span className="text-xs font-mono text-amber-400 font-bold">
-                      Episodio {ep.episode}
+                      T{tvBrowsingSeason}:E{ep.episode}
+                      {isActiveEp ? ' · En curso' : ''}
                     </span>
                     <span className="text-sm font-semibold truncate">{ep.title}</span>
                   </button>
@@ -1010,15 +1096,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           </div>
         )}
 
-        {/* Netflix / Prime Video-Style Auto-Hiding Bottom TV Controls HUD */}
+        {/* Netflix / Prime Video-Style Auto-Hiding Bottom TV Controls HUD (Single non-wrapping row so D-pad Left/Right reaches EVERY button including Servidor & Salir) */}
         <div
-          className={`absolute bottom-0 left-0 right-0 z-20 px-8 pt-12 pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-300 ${
-            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          className={`absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-300 ${
+            showTvHud || showTvEpisodesDrawer ? 'opacity-100' : 'opacity-0'
           }`}
         >
           <div
             data-tv-row-group="true"
-            className="flex items-center justify-center flex-wrap gap-3"
+            className="flex items-center justify-center flex-nowrap gap-2 overflow-x-auto py-1 px-2 scrollbar-none"
           >
             <button
               type="button"
@@ -1034,7 +1120,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   handleDirectPlayClick();
                 }
               }}
-              className="min-h-[48px] px-6 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-sm flex items-center gap-2 whitespace-nowrap"
+              className="min-h-[46px] px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               {livePlayerStatus === 'playing' ? (
                 <>
@@ -1055,7 +1141,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 revealTvHud();
                 handleRemoteSeekDelta(-10);
               }}
-              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Rewind className="w-4 h-4 text-amber-400" />
               <span>-10s</span>
@@ -1067,7 +1153,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 revealTvHud();
                 handleRemoteSeekDelta(10);
               }}
-              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <FastForward className="w-4 h-4 text-amber-400" />
               <span>+10s</span>
@@ -1081,7 +1167,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 setIsMuted(nextMute);
                 sendVidSrcCommand(nextMute ? 'mute' : 'unmute');
               }}
-              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               {isMuted ? (
                 <>
@@ -1099,12 +1185,13 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             {item.type === 'series' && (
               <>
                 <button
+                  ref={tvEpisodesTriggerRef}
                   type="button"
                   onClick={() => {
                     revealTvHud();
                     setShowTvEpisodesDrawer(prev => !prev);
                   }}
-                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Tv className="w-4 h-4 text-amber-400" />
                   <span>Episodios</span>
@@ -1115,7 +1202,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                     revealTvHud();
                     handleNextEpisode();
                   }}
-                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-sm flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <SkipForward className="w-4 h-4 text-amber-400" />
                   <span>Siguiente</span>
@@ -1129,30 +1216,10 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 revealTvHud();
                 handleCycleNextMirror();
               }}
-              className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white/10 border border-amber-500/40 text-amber-300 font-bold text-sm flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-white/10 border border-amber-500/40 text-amber-300 font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${isRotatingMirror ? 'animate-spin' : ''}`} />
-              <span>Cambiar Servidor</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                revealTvHud();
-                const nextShield: AdShieldMode =
-                  adShieldLevel === 'strict' ? 'firefox_native' : 'strict';
-                onChangeAdShield(nextShield);
-                setResumeStartAt(elapsedSeconds);
-                setIframeKey(prev => prev + 1);
-              }}
-              className={`min-h-[48px] px-4 py-2.5 rounded-xl border font-bold text-sm flex items-center gap-1.5 whitespace-nowrap ${
-                adShieldLevel === 'strict'
-                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
-                  : 'bg-white/10 border-white/15 text-slate-200'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>{adShieldLevel === 'strict' ? 'Escudo: Estricto' : 'Escudo: Directo'}</span>
+              <span>Servidor</span>
             </button>
 
             <button
@@ -1161,7 +1228,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 persistCurrentProgress();
                 onClose();
               }}
-              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-rose-600/85 text-white font-bold text-sm flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[46px] px-4 py-2 rounded-xl bg-rose-600/90 text-white font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Salir</span>

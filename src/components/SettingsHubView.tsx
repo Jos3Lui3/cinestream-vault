@@ -5,6 +5,7 @@ import {
   Cloud,
   Database,
   Globe,
+  History,
   KeyRound,
   Languages,
   Lock,
@@ -38,8 +39,9 @@ import { CloudUserSummary, DeviceSyncView } from './DeviceSyncView';
 import { DomainManagerView } from './DomainManagerView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { usePWAInstall, WEB_APP_VERSION } from '../hooks/usePWAInstall';
+import { APP_CHANGELOG } from '../data/changelog';
 
-export type SettingsSubTab = 'general' | 'profiles' | 'sync' | 'app' | 'domains' | 'data';
+export type SettingsSubTab = 'general' | 'profiles' | 'sync' | 'app' | 'domains' | 'changelog' | 'data';
 
 interface SettingsHubViewProps {
   initialSection?: SettingsSubTab;
@@ -181,6 +183,9 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   const [editingPinProfileId, setEditingPinProfileId] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState<string>('');
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
+  const [expandedChangelogVersion, setExpandedChangelogVersion] = useState<string>(
+    APP_CHANGELOG[0]?.version || '1.0.8'
+  );
 
   useEffect(() => {
     setSubTab(initialSection);
@@ -244,6 +249,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
     { id: 'sync', label: t.tabs.sync, icon: Lock },
     { id: 'app', label: 'App / APK', icon: Smartphone },
     { id: 'domains', label: t.tabs.domains, icon: Server },
+    { id: 'changelog', label: 'Cambios', icon: History },
     { id: 'data', label: t.tabs.data, icon: Database }
   ];
 
@@ -493,6 +499,67 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
               );
             })}
           </div>
+        </section>
+
+        {/* Block 5: Registro de Cambios (Progreso de Versiones) */}
+        <section
+          data-tv-row-section="true"
+          className="bg-[#11141E] border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-white">
+              <History className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="font-display text-lg font-bold">Registro de Cambios</h3>
+                <p className="text-xs text-slate-400">
+                  Selecciona una versión para revisar las mejoras incorporadas en La App.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div data-tv-row-group="true" className="flex flex-wrap items-center gap-2.5">
+            {APP_CHANGELOG.map(entry => {
+              const isSelected = expandedChangelogVersion === entry.version;
+              return (
+                <button
+                  key={entry.version}
+                  type="button"
+                  onClick={() => setExpandedChangelogVersion(entry.version)}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs font-mono font-bold transition-colors ${
+                    isSelected
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  v{entry.version} (código {entry.versionCode}){entry.isCurrent ? ' · Actual' : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const activeEntry =
+              APP_CHANGELOG.find(e => e.version === expandedChangelogVersion) || APP_CHANGELOG[0];
+            if (!activeEntry) return null;
+            return (
+              <div className="rounded-xl bg-slate-950/80 border border-slate-800/90 p-4 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                  <p className="font-display text-base font-bold text-white">
+                    v{activeEntry.version} — {activeEntry.title}
+                  </p>
+                  <span className="text-xs font-mono text-amber-300">
+                    Código {activeEntry.versionCode} · {activeEntry.date}
+                  </span>
+                </div>
+                <ul className="space-y-1.5 text-sm text-slate-300 leading-relaxed list-disc pl-5">
+                  {activeEntry.highlights.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
         </section>
       </div>
     );
@@ -1053,6 +1120,65 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
               </button>
             </form>
           </section>
+        </div>
+      )}
+
+      {/* SUB-TAB 3B: VERSION CHANGELOG / HISTORIAL DE CAMBIOS */}
+      {subTab === 'changelog' && (
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 rounded-2xl bg-[#11141E] border border-slate-800/90">
+            <div className="flex items-center gap-3">
+              <History className="w-5 h-5 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="font-display text-lg font-bold text-white">
+                  Registro de Cambios de La App
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-400">
+                  Historial completo de avances, correcciones y nuevas funciones por versión.
+                </p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-xs font-bold">
+              {versionSummary}
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-4">
+            {APP_CHANGELOG.map(entry => (
+              <section
+                key={entry.version}
+                className={`rounded-2xl border p-5 sm:p-6 flex flex-col gap-3.5 ${
+                  entry.isCurrent
+                    ? 'bg-[#11141E] border-amber-500/50'
+                    : 'bg-[#11141E]/85 border-slate-800/90'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span
+                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold ${
+                        entry.isCurrent
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-200 border border-slate-700'
+                      }`}
+                    >
+                      v{entry.version} (código {entry.versionCode})
+                    </span>
+                    <h4 className="font-display text-base sm:text-lg font-bold text-white">
+                      {entry.title}
+                    </h4>
+                  </div>
+                  <span className="text-xs font-mono text-slate-400">{entry.date}</span>
+                </div>
+
+                <ul className="space-y-2 text-xs sm:text-sm text-slate-300 leading-relaxed list-disc pl-5">
+                  {entry.highlights.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
         </div>
       )}
 

@@ -359,7 +359,10 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
       </div>
 
       {/* Category Filter Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+      <div
+        data-tv-row-group="true"
+        className="flex items-center gap-2 overflow-x-auto py-1 px-1 scrollbar-none"
+      >
         {SAGA_CATEGORIES.map(cat => {
           const isActive = selectedCategory === cat;
           return (
@@ -562,6 +565,7 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
                                 return (
                                   <div key={`${subKey}-${entry.imdbId}`} className="flex flex-col">
                                     <LongPressCard
+                                      tvImdbId={entry.imdbId}
                                       ariaLabel={`#${entry.order} ${entry.title} — mantén presionado para opciones`}
                                       onClick={() => onSelectMedia(mediaItem)}
                                       onLongPress={() => onOpenQuickActions(mediaItem)}
@@ -580,9 +584,11 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
                                           #{entry.order}
                                         </span>
 
-                                        {/* Quick Play Button on top-right */}
+                                        {/* Quick Play Button on top-right (excluded from Fire TV D-pad so it never traps nested focus inside LongPressCard) */}
                                         <button
                                           type="button"
+                                          tabIndex={-1}
+                                          data-tv-skip-focus="true"
                                           onClick={e => {
                                             e.stopPropagation();
                                             onPlayMedia(
