@@ -511,7 +511,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
             rowScrollerRefs.current[rowKey] = el;
           }}
           data-tv-row-group="true"
-          className="flex items-start gap-4 overflow-x-auto py-3 px-2 scrollbar-none scroll-smooth"
+          className="flex items-start gap-4 overflow-x-auto py-3 px-2 scrollbar-none"
         >
           {items.map(anime => {
             const isResolvingThis = resolvingId === anime.anilistId;
@@ -690,6 +690,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
 
           <form
             onSubmit={handleSearchSubmit}
+            data-tv-row-group="true"
             className="flex items-center gap-2 w-full md:w-auto md:min-w-[380px]"
           >
             <div className="relative flex-1">
@@ -749,7 +750,10 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
       {/* SEARCH / GENRE RESULTS GRID */}
       {isFilteredView ? (
         <section className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            data-tv-row-group="true"
+            className="flex flex-wrap items-center justify-between gap-3"
+          >
             <div>
               <h3 className="font-display text-lg sm:text-xl font-bold text-white">
                 {activeSearchQuery

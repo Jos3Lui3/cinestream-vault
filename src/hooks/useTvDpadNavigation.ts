@@ -15,6 +15,8 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])'
 ].join(',');
 
+const TV_ACTIVE_CLASS = 'tv-dpad-active';
+
 function isTypingElement(el: Element | null): boolean {
   if (!el) return false;
   const tag = el.tagName;
@@ -25,6 +27,18 @@ function isTypingElement(el: Element | null): boolean {
 
 function isTvModeActive(): boolean {
   return Boolean(document.querySelector('[data-tv-mode="true"]'));
+}
+
+function syncTvActiveFocusClass(target: HTMLElement | null): void {
+  const prevNodes = document.querySelectorAll<HTMLElement>(`.${TV_ACTIVE_CLASS}`);
+  for (const node of prevNodes) {
+    if (node !== target) {
+      node.classList.remove(TV_ACTIVE_CLASS);
+    }
+  }
+  if (target && isTvModeActive() && target !== document.body && target.tagName !== 'IFRAME') {
+    target.classList.add(TV_ACTIVE_CLASS);
+  }
 }
 
 function getActiveScopeRoot(): HTMLElement {
@@ -59,6 +73,10 @@ function getVisibleFocusables(root: HTMLElement): HTMLElement[] {
   );
 }
 
+/**
+ * Spatial next-element search with vertical band fallback so wide elements (like collapsed Saga rows)
+ * and off-center controls (like Anime's "Todos" button vs Search input) NEVER get stuck.
+ */
 function findSpatialNext(
   current: HTMLElement,
   candidates: HTMLElement[],
@@ -71,6 +89,57 @@ function findSpatialNext(
   let best: HTMLElement | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
 
+  // For ArrowUp / ArrowDown, prefer the nearest vertical band (next row up/down) first
+  // so a narrow button at the far left never skips a full-width row right below/above it!
+  if (direction === 'ArrowDown' || direction === 'ArrowUp') {
+    const verticalCandidates: Array<{ el: HTMLElement; rect: DOMRect; vGap: number; hDist: number }> = [];
+
+    for (const el of candidates) {
+      if (el === current || el.contains(current) || current.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+
+      if (direction === 'ArrowDown') {
+        // Must sit visually below the current element's center (and not on the same horizontal row)
+        if (r.top < curRect.bottom - 10 && r.top + r.height / 2 <= curCy + 14) continue;
+        const vGap = Math.max(0, r.top - curRect.bottom);
+        // Horizontal distance to the nearest point inside [r.left, r.right] (0 if overlapping horizontally!)
+        const hDist =
+          curCx < r.left ? r.left - curCx : curCx > r.right ? curCx - r.right : 0;
+        verticalCandidates.push({ el, rect: r, vGap, hDist });
+      } else {
+        if (r.bottom > curRect.top + 10 && r.top + r.height / 2 >= curCy - 14) continue;
+        const vGap = Math.max(0, curRect.top - r.bottom);
+        const hDist =
+          curCx < r.left ? r.left - curCx : curCx > r.right ? curCx - r.right : 0;
+        verticalCandidates.push({ el, rect: r, vGap, hDist });
+      }
+    }
+
+    if (verticalCandidates.length === 0) return null;
+
+    // Find the closest vertical row band (within 36px of the minimum vertical gap)
+    let minVGap = Number.POSITIVE_INFINITY;
+    for (const item of verticalCandidates) {
+      if (item.vGap < minVGap) minVGap = item.vGap;
+    }
+
+    const nearestRowBand = verticalCandidates.filter(item => item.vGap <= minVGap + 36);
+    let bestBandItem = nearestRowBand[0];
+    let bestBandScore = Number.POSITIVE_INFINITY;
+    for (const item of nearestRowBand) {
+      const itemCx = item.rect.left + item.rect.width / 2;
+      const centerDelta = Math.abs(itemCx - curCx);
+      // Strongly prefer elements that horizontally overlap curCx, then closest center X
+      const score = item.hDist * 3 + centerDelta * 0.5 + item.vGap;
+      if (score < bestBandScore) {
+        bestBandScore = score;
+        bestBandItem = item;
+      }
+    }
+    return bestBandItem.el;
+  }
+
+  // Horizontal spatial navigation (ArrowLeft / ArrowRight)
   for (const el of candidates) {
     if (el === current || el.contains(current) || current.contains(el)) continue;
     const r = el.getBoundingClientRect();
@@ -79,28 +148,23 @@ function findSpatialNext(
     const dx = cx - curCx;
     const dy = cy - curCy;
 
-    let primary = 0;
-    let secondary = 0;
+    // Require strong vertical overlap for Left/Right movement in grids so we stay on the same row
+    const sameRowOverlap =
+      Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top) > 6;
+    if (!sameRowOverlap && Math.abs(dy) > Math.max(curRect.height, r.height) * 0.65) {
+      continue;
+    }
 
+    let primary = 0;
     if (direction === 'ArrowRight') {
       if (dx <= 6) continue;
       primary = dx;
-      secondary = Math.abs(dy);
-    } else if (direction === 'ArrowLeft') {
+    } else {
       if (dx >= -6) continue;
       primary = -dx;
-      secondary = Math.abs(dy);
-    } else if (direction === 'ArrowDown') {
-      if (dy <= 6) continue;
-      primary = dy;
-      secondary = Math.abs(dx);
-    } else if (direction === 'ArrowUp') {
-      if (dy >= -6) continue;
-      primary = -dy;
-      secondary = Math.abs(dx);
     }
 
-    const score = primary + secondary * 2.5;
+    const score = primary + Math.abs(dy) * 3;
     if (score < bestScore) {
       bestScore = score;
       best = el;
@@ -113,9 +177,23 @@ function findSpatialNext(
 function findHorizontalScroller(el: HTMLElement): HTMLElement | null {
   let parent: HTMLElement | null = el.parentElement;
   while (parent && parent !== document.body && parent !== document.documentElement) {
-    if (parent.scrollWidth > parent.clientWidth + 8) {
+    if (parent.scrollWidth > parent.clientWidth + 4) {
       const overflowX = getComputedStyle(parent).overflowX;
       if (overflowX === 'auto' || overflowX === 'scroll') {
+        return parent;
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
+
+function findVerticalScroller(el: HTMLElement): HTMLElement | null {
+  let parent: HTMLElement | null = el.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    if (parent.scrollHeight > parent.clientHeight + 4) {
+      const overflowY = getComputedStyle(parent).overflowY;
+      if (overflowY === 'auto' || overflowY === 'scroll') {
         return parent;
       }
     }
@@ -134,48 +212,119 @@ function centerHorizontallyInScroller(el: HTMLElement, scroller: HTMLElement): v
     Math.min(maxScroll, Math.round(elOffsetInside - (scroller.clientWidth - elRect.width) / 2))
   );
 
-  // Override CSS `scroll-smooth` synchronously so older Fire OS WebView never stalls at the right edge
+  // Always mutate scrollLeft synchronously with scrollBehavior='auto' so Fire OS WebView NEVER freezes
   const prevBehavior = scroller.style.scrollBehavior;
   scroller.style.scrollBehavior = 'auto';
   scroller.scrollLeft = targetLeft;
   scroller.style.scrollBehavior = prevBehavior;
 }
 
+/**
+ * Deterministic synchronous vertical scroll that works identically on Fire TV Stick WebView,
+ * Android WebView, and Desktop without ever relying on flaky smooth scrollIntoView().
+ */
+function scrollVerticallyToReveal(el: HTMLElement, centerVertically: boolean): void {
+  if (el.closest('[data-tv-rail="true"]')) {
+    const railScroller = findVerticalScroller(el);
+    if (railScroller) {
+      const sRect = railScroller.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      if (eRect.top < sRect.top + 12 || eRect.bottom > sRect.bottom - 12) {
+        const offsetInside = eRect.top - sRect.top + railScroller.scrollTop;
+        const targetTop = Math.max(
+          0,
+          Math.round(offsetInside - (railScroller.clientHeight - eRect.height) / 2)
+        );
+        railScroller.scrollTop = targetTop;
+      }
+    }
+    return;
+  }
+
+  // Prefer scrolling the enclosing row section only if it fits cleanly inside the viewport;
+  // otherwise scroll directly to the focused element itself so tall expanded sections (like Sagas)
+  // never lock the camera at the top!
+  const rowSection = centerVertically
+    ? el.closest<HTMLElement>('[data-tv-row-section="true"]')
+    : null;
+  const targetEl =
+    rowSection && rowSection.getBoundingClientRect().height < window.innerHeight * 0.72
+      ? rowSection
+      : el;
+
+  const vScroller = findVerticalScroller(targetEl);
+  if (vScroller) {
+    const sRect = vScroller.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const isComfortablyVisible =
+      tRect.top >= sRect.top + 28 && tRect.bottom <= sRect.bottom - 28;
+    if (!centerVertically && isComfortablyVisible) return;
+
+    const maxTop = Math.max(0, vScroller.scrollHeight - vScroller.clientHeight);
+    const offsetInside = tRect.top - sRect.top + vScroller.scrollTop;
+    const desiredTop = Math.max(
+      0,
+      Math.min(maxTop, Math.round(offsetInside - (vScroller.clientHeight - tRect.height) / 2))
+    );
+    const prevBehavior = vScroller.style.scrollBehavior;
+    vScroller.style.scrollBehavior = 'auto';
+    vScroller.scrollTop = desiredTop;
+    vScroller.style.scrollBehavior = prevBehavior;
+    return;
+  }
+
+  // Main document window vertical scroll
+  const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+  const tRect = targetEl.getBoundingClientRect();
+  const isComfortablyVisible = tRect.top >= 48 && tRect.bottom <= vh - 48;
+  if (!centerVertically && isComfortablyVisible) return;
+
+  const currentScrollY =
+    window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+  const docHeight = Math.max(
+    document.documentElement.scrollHeight,
+    document.body.scrollHeight
+  );
+  const maxScrollY = Math.max(0, docHeight - vh);
+  const elDocTop = tRect.top + currentScrollY;
+  // Aim focused row slightly above dead center (~44% down the TV screen) so titles above remain readable
+  const desiredY = Math.max(
+    0,
+    Math.min(maxScrollY, Math.round(elDocTop - Math.max(48, (vh - tRect.height) * 0.44)))
+  );
+
+  const prevHtmlBehavior = document.documentElement.style.scrollBehavior;
+  document.documentElement.style.scrollBehavior = 'auto';
+  window.scrollTo(0, desiredY);
+  if (document.scrollingElement) {
+    document.scrollingElement.scrollTop = desiredY;
+  }
+  document.documentElement.style.scrollBehavior = prevHtmlBehavior;
+}
+
 function focusElementCentered(el: HTMLElement, centerRowVertically: boolean): void {
   el.focus({ preventScroll: true });
+  syncTvActiveFocusClass(el);
 
   const hScroller = !el.closest('[data-tv-rail="true"]') ? findHorizontalScroller(el) : null;
   if (hScroller) {
     centerHorizontallyInScroller(el, hScroller);
   }
 
-  if (!centerRowVertically && hScroller) {
-    // Moving Left/Right inside a carousel: keep the vertical viewport rock-steady and let exact scrollLeft drive the strip
-    return;
-  }
+  scrollVerticallyToReveal(el, centerRowVertically || !hScroller);
 
-  const rowSection = centerRowVertically
-    ? el.closest<HTMLElement>('[data-tv-row-section="true"], [data-tv-row-group="true"]')
-    : null;
-
-  try {
-    if (rowSection && !el.closest('[data-tv-rail="true"]')) {
-      rowSection.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-      if (hScroller) {
-        centerHorizontallyInScroller(el, hScroller);
-      }
-    } else if (!hScroller) {
-      el.scrollIntoView({
-        block: centerRowVertically ? 'center' : 'nearest',
-        inline: 'nearest',
-        behavior: 'smooth'
-      });
+  // One-frame follow-up to guarantee visual alignment after any DOM/image layout adjustment
+  window.requestAnimationFrame(() => {
+    if (document.activeElement !== el) return;
+    if (hScroller && document.body.contains(hScroller)) {
+      centerHorizontallyInScroller(el, hScroller);
     }
-  } catch {
-    if (!hScroller) {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = el.getBoundingClientRect();
+    const vh = window.innerHeight || 720;
+    if (r.top < 24 || r.bottom > vh - 24) {
+      scrollVerticallyToReveal(el, true);
     }
-  }
+  });
 }
 
 function focusActiveRailButton(): boolean {
@@ -191,9 +340,10 @@ function focusActiveRailButton(): boolean {
 
 /**
  * Global Fire Stick / Android TV / Keyboard D-Pad navigation engine:
- * - Strict row-by-row transitions on [data-tv-row-group="true"] (no erratic jumping or clipped titles)
- * - Instant Back-to-Menu: pressing Back inside a section jumps immediately to the Left Navigation Rail
- * - Restores focus cleanly when modals close
+ * - Deterministic synchronous horizontal + vertical viewport scrolling (never stalls on Fire OS WebView)
+ * - Unmistakable inset+outer focus ring (.tv-dpad-active) that stays visible even inside overflow-hidden cards
+ * - Strict row-by-row transitions on [data-tv-row-group="true"] with full vertical-band fallback for grids & accordions
+ * - Instant Back-to-Menu: pressing Back inside a section focuses the SAME active section in the Left Navigation Rail
  */
 export function useTvDpadNavigation({
   enabled = true,
@@ -206,6 +356,7 @@ export function useTvDpadNavigation({
     if (!enabled) return;
 
     const rememberFocus = (el: HTMLElement) => {
+      syncTvActiveFocusClass(el);
       if (
         !el.closest('[data-tv-rail="true"]') &&
         !el.closest('[role="dialog"]') &&
@@ -264,14 +415,14 @@ export function useTvDpadNavigation({
         return closed;
       }
 
-      // 2. If inside a sub-view (Category "Ver todo" or Sagas), let Back return to Home first
+      // 2. If inside a sub-view (Category "Ver todo"), let Back return to Home first
       const hasSubView = Boolean(document.querySelector('[data-tv-subview="true"]'));
       if (hasSubView) {
         return Boolean(onBack && onBack());
       }
 
       // 3. Netflix / Prime Video pattern on Fire TV:
-      //    If browsing inside Content, pressing Back ONCE jumps straight to the Left Menu Rail!
+      //    If browsing inside Content, pressing Back ONCE jumps straight to the SAME active section in the Left Menu Rail!
       if (isTvModeActive() && (!activeEl || !activeEl.closest('[data-tv-rail="true"]'))) {
         if (focusActiveRailButton()) {
           return true;
@@ -324,8 +475,6 @@ export function useTvDpadNavigation({
       if (activeEl?.closest('[data-lightbox-active="true"]')) return;
 
       // Allow Fire TV D-pad to ESCAPE text boxes effortlessly!
-      // ArrowUp / ArrowDown ALWAYS exit the text box to browse results/cards above or below;
-      // ArrowLeft at start of text (or empty) and ArrowRight at end of text (or empty) also escape cleanly.
       let exitedTypingElement = false;
       if (isTypingElement(activeEl) && activeEl) {
         const isInputOrTextarea =
@@ -360,7 +509,8 @@ export function useTvDpadNavigation({
         !activeEl ||
         !scopeRoot.contains(activeEl) ||
         activeEl === document.body ||
-        activeEl.tagName === 'IFRAME'
+        activeEl.tagName === 'IFRAME' ||
+        !isElementFocusableVisible(activeEl)
       ) {
         e.preventDefault();
         const preferred =
@@ -371,8 +521,7 @@ export function useTvDpadNavigation({
         return;
       }
 
-      // If we just escaped a text input with ArrowUp/ArrowDown/ArrowLeft/ArrowRight,
-      // jump spatially from the input's visual coordinates directly to the nearest button/card!
+      // If we just escaped a text input, jump spatially from the input's visual coordinates
       if (exitedTypingElement) {
         const nonInputCandidates =
           scopeRoot === document.body
@@ -388,24 +537,13 @@ export function useTvDpadNavigation({
           e.preventDefault();
           return;
         }
-        if (e.key === 'ArrowDown' && nonInputCandidates.length > 0) {
-          const inputBottom = activeEl.getBoundingClientRect().bottom;
-          const below = nonInputCandidates.find(
-            el => el.getBoundingClientRect().top >= inputBottom - 8
-          );
-          if (below) {
-            e.preventDefault();
-            focusElementCentered(below, true);
-            return;
-          }
-        }
         e.preventDefault();
         return;
       }
 
       const isInRail = Boolean(activeEl.closest('[data-tv-rail="true"]'));
 
-      // Rail -> Content on ArrowRight (returns to remembered item or first content item)
+      // Rail -> Content on ArrowRight (returns to visible remembered item or first visible content item)
       if (isInRail && e.key === 'ArrowRight') {
         const contentItems = focusables.filter(el => !el.closest('[data-tv-rail="true"]'));
         if (contentItems.length > 0) {
@@ -470,8 +608,6 @@ export function useTvDpadNavigation({
           const groupIdx = allRowGroups.indexOf(currentRowGroup);
           const targetGroupIdx = e.key === 'ArrowDown' ? groupIdx + 1 : groupIdx - 1;
 
-          // Check whether there is a closer non-row-group element (like a CSS grid of cards or Cargar más button)
-          // strictly between the current row group and the next row group (or after the last row group).
           const curGroupRect = currentRowGroup.getBoundingClientRect();
           const outsideCandidates = focusables.filter(
             el =>
@@ -484,17 +620,18 @@ export function useTvDpadNavigation({
             const targetGroup = allRowGroups[targetGroupIdx];
             const targetGroupRect = targetGroup.getBoundingClientRect();
 
-            // If a grid item sits strictly between currentRowGroup and targetGroup, jump to that grid item instead of skipping over it!
+            // If a non-row-group item (like a CSS poster grid) sits strictly between currentRowGroup and targetGroup,
+            // enter that grid instead of jumping right over it!
             if (spatialBetweenOrBeyond && !targetGroup.contains(spatialBetweenOrBeyond)) {
               const spRect = spatialBetweenOrBeyond.getBoundingClientRect();
               const isBetweenDown =
                 e.key === 'ArrowDown' &&
-                spRect.top >= curGroupRect.bottom - 12 &&
-                spRect.bottom <= targetGroupRect.top + 12;
+                spRect.top >= curGroupRect.bottom - 14 &&
+                spRect.bottom <= targetGroupRect.top + 14;
               const isBetweenUp =
                 e.key === 'ArrowUp' &&
-                spRect.bottom <= curGroupRect.top + 12 &&
-                spRect.top >= targetGroupRect.bottom - 12;
+                spRect.bottom <= curGroupRect.top + 14 &&
+                spRect.top >= targetGroupRect.bottom - 14;
               if (isBetweenDown || isBetweenUp) {
                 e.preventDefault();
                 focusElementCentered(spatialBetweenOrBeyond, true);
@@ -504,11 +641,10 @@ export function useTvDpadNavigation({
 
             const targetItems = getVisibleFocusables(targetGroup);
             if (targetItems.length > 0) {
-              // Pick the card in the target row closest horizontally to current card (preferring visible cards)
               const curRect = activeEl.getBoundingClientRect();
               const curCx = curRect.left + curRect.width / 2;
-              const viewportLeft = 200;
-              const viewportRight = window.innerWidth - 20;
+              const viewportLeft = scopeRoot === document.body ? 190 : 0;
+              const viewportRight = window.innerWidth - 16;
 
               const visibleInTarget = targetItems.filter(item => {
                 const r = item.getBoundingClientRect();
@@ -517,12 +653,12 @@ export function useTvDpadNavigation({
               const pool = visibleInTarget.length > 0 ? visibleInTarget : targetItems;
 
               let closest = pool[0];
-              let minDx = Number.POSITIVE_INFINITY;
+              let minDist = Number.POSITIVE_INFINITY;
               for (const item of pool) {
                 const r = item.getBoundingClientRect();
                 const dist = Math.abs(r.left + r.width / 2 - curCx);
-                if (dist < minDx) {
-                  minDx = dist;
+                if (dist < minDist) {
+                  minDist = dist;
                   closest = item;
                 }
               }
@@ -533,7 +669,7 @@ export function useTvDpadNavigation({
             }
           }
 
-          // No next/previous row-group: fall through to spatial navigation so grids/buttons below a filter bar are ALWAYS reachable!
+          // No next/previous row-group: fall through cleanly to spatial vertical-band navigation
           if (spatialBetweenOrBeyond) {
             e.preventDefault();
             focusElementCentered(spatialBetweenOrBeyond, true);
@@ -545,7 +681,7 @@ export function useTvDpadNavigation({
         }
       }
 
-      // Fallback spatial navigation for grids/dialogs without row groups
+      // Fallback spatial navigation for CSS grids / modals without row groups
       const contentCandidates =
         scopeRoot === document.body
           ? focusables.filter(el => !el.closest('[data-tv-rail="true"]'))

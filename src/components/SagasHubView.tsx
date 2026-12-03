@@ -291,7 +291,10 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
         </div>
 
         {/* Search, Sort Mode & Expand/Collapse All */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div
+          data-tv-row-group="true"
+          className="flex flex-wrap items-center gap-2.5 shrink-0"
+        >
           <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl">
             {(
               [
@@ -429,19 +432,20 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
               <section
                 key={saga.id}
                 id={`saga-section-${saga.id}`}
-                className={`rounded-2xl border transition-colors overflow-hidden ${
+                className={`rounded-2xl border transition-colors ${
                   isOpen
                     ? 'bg-[#0E111B] border-amber-500/40 shadow-xl'
                     : 'bg-[#11141E] border-slate-800/90 hover:border-slate-700'
                 }`}
               >
-                {/* Level 1: Saga Accordion Header */}
-                <button
-                  type="button"
-                  onClick={() => toggleSaga(saga.id)}
-                  aria-expanded={isOpen}
-                  className="w-full p-4 sm:p-5 flex items-center justify-between gap-4 text-left focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
-                >
+                {/* Level 1: Saga Accordion Header (explicit TV row-group so ArrowDown/Up steps cleanly through collapsed AND expanded sagas) */}
+                <div data-tv-row-section="true" data-tv-row-group="true">
+                  <button
+                    type="button"
+                    onClick={() => toggleSaga(saga.id)}
+                    aria-expanded={isOpen}
+                    className="w-full p-4 sm:p-5 rounded-2xl flex items-center justify-between gap-4 text-left focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                  >
                   <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
                     <span
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
@@ -507,7 +511,8 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
                   <span className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold text-amber-300 shrink-0">
                     {isOpen ? 'Ocultar' : 'Abrir subniveles'}
                   </span>
-                </button>
+                  </button>
+                </div>
 
                 {/* Level 2: Nested Sub-Levels (Trilogies / Phases / Spin-offs) */}
                 {isOpen && (
@@ -519,15 +524,16 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
                       return (
                         <div
                           key={subKey}
-                          className="rounded-xl bg-[#0A0D15] border border-slate-800/90 overflow-hidden"
+                          className="rounded-xl bg-[#0A0D15] border border-slate-800/90"
                         >
                           {/* Sub-Level Toggle Header */}
-                          <button
-                            type="button"
-                            onClick={() => toggleSubLevel(subKey)}
-                            aria-expanded={isSubOpen}
-                            className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-                          >
+                          <div data-tv-row-section="true" data-tv-row-group="true">
+                            <button
+                              type="button"
+                              onClick={() => toggleSubLevel(subKey)}
+                              aria-expanded={isSubOpen}
+                              className="w-full px-3.5 py-3 rounded-xl flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                            >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="text-amber-400 shrink-0">
                                 {isSubOpen ? (
@@ -553,7 +559,8 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
                             <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                               ({sub.entries.length})
                             </span>
-                          </button>
+                            </button>
+                          </div>
 
                           {/* Level 3: Ordered Movie / Series Cards inside Sub-Level */}
                           {isSubOpen && (

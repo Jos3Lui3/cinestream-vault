@@ -946,10 +946,10 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`Reproductor TV de ${item.title}`}
-        className="fixed inset-0 z-50 w-screen h-screen bg-black overflow-hidden select-none"
+        className="fixed inset-0 z-50 w-full h-full min-h-dvh bg-black overflow-hidden select-none"
       >
         {/* 100% Full-Screen Edge-to-Edge Video Iframe */}
-        <div ref={playerContainerRef} className="absolute inset-0 w-full h-full bg-black">
+        <div ref={playerContainerRef} className="fixed inset-0 w-full h-full bg-black">
           {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
             <iframe
               ref={iframeRef}
@@ -961,7 +961,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               referrerPolicy="no-referrer"
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
               allowFullScreen
-              className="w-full h-full border-0"
+              className="block w-full h-full border-0"
             />
           ) : (
             <iframe
@@ -973,7 +973,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               referrerPolicy="no-referrer"
               allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
               allowFullScreen
-              className="w-full h-full border-0"
+              className="block w-full h-full border-0"
             />
           )}
         </div>

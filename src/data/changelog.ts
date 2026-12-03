@@ -9,11 +9,25 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.9',
+    versionCode: 10,
+    date: 'Dic 2026',
+    title: 'Escudo anti-QR real en Fire TV, video 100% pantalla completa y foco visible',
+    isCurrent: true,
+    highlights: [
+      'Escudo anti-QR reparado en Fire TV: ahora intercepta los encabezados de WebView en Fire OS y elimina el script de 67 KB y capas blancas QR antes de que aparezcan.',
+      'Video a pantalla completa real en Fire TV: corregido el error que mostraba el video solo en la mitad superior de la pantalla.',
+      'Desplazamiento sincronizado en Inicio, Anime y Sagas: la pantalla acompaña siempre al cursor de forma instantánea sin quedarse congelada.',
+      'Foco visual dorado interior y exterior en toda La App para saber siempre exactamente dónde está el selector incluso en tarjetas contraídas.',
+      'Sagas navegables en cualquier estado: el control baja y sube por todas las sagas aunque estén contraídas o filtradas por género.',
+      'Navegación completa en Anime: baja y sube libremente desde «Todos», cualquier género, buscador y filas inferiores sin tener que salir al menú.',
+    ],
+  },
+  {
     version: '1.0.8',
     versionCode: 9,
     date: 'Dic 2026',
     title: 'Gran actualización de navegación TV, IMDb real y carga progresiva',
-    isCurrent: true,
     highlights: [
       'Selector de Sagas corregido: el cursor recorre todos los títulos sin quedarse trabado arriba.',
       'Botón Atrás inteligente: al volver desde Sagas o cualquier categoría regresa a la misma sección en el menú lateral.',

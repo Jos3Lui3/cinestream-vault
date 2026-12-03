@@ -622,26 +622,48 @@ class MainActivity : AppCompatActivity() {
     )
 
     private val embedShieldSnippet = """
+        <style id="cs-tv-fix">
+        html,body{width:100%!important;height:100%!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;}
+        #player,#player_iframe,#player_frame{width:100%!important;height:100%!important;min-height:100%!important;position:fixed!important;inset:0!important;}
+        video{width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;object-fit:contain!important;}
+        </style>
         <script>
         (function(){
           try{ window.open = function(){ return null; }; }catch(e){}
+          function isWhiteBg(bg){
+            if(!bg) return false;
+            var s = bg.replace(/\s+/g,'').toLowerCase();
+            return s.indexOf('rgb(255,255,255)') !== -1 || s.indexOf('rgba(255,255,255,1)') !== -1 || s.indexOf('rgb(24') !== -1 || s.indexOf('rgb(25') !== -1;
+          }
           function purgeScamQr(root){
             try{
               var nodes = (root || document).querySelectorAll('div,section,aside,iframe,a');
+              var vw = window.innerWidth || 960;
+              var vh = window.innerHeight || 540;
               for(var i=0;i<nodes.length;i++){
                 var el = nodes[i];
                 if(!el || !el.parentNode) continue;
-                if(el.id === 'tsGate' || el.id === 'tsWidget' || el.id === 'player' || el.id === 'player_iframe' || el.id === 'player_frame' || el.id === 'vs-bar') continue;
+                if(el.id === 'tsGate' || el.id === 'tsWidget' || el.id === 'player' || el.id === 'player_iframe' || el.id === 'player_frame' || el.id === 'vs-bar' || el.id === 'vs-load') continue;
                 if(el.querySelector && el.querySelector('video, #player_iframe, #player_frame, #tsWidget')) continue;
                 var txt = (el.textContent || '').toLowerCase();
-                if(txt.indexOf('not a robot') !== -1 || txt.indexOf('confirm you') !== -1 || txt.indexOf('verify you are human') !== -1 || txt.indexOf('scan qr') !== -1){
+                if(txt.indexOf('not a robot') !== -1 || txt.indexOf('confirm you') !== -1 || txt.indexOf('verify you are human') !== -1 || txt.indexOf('scan qr') !== -1 || txt.indexOf('scan the qr') !== -1){
                   el.remove();
                   continue;
                 }
+                var cs = window.getComputedStyle(el);
+                var z = parseInt(cs.zIndex || '0', 10) || 0;
                 if(el.tagName === 'IFRAME'){
                   var s = (el.getAttribute('src') || '').toLowerCase();
-                  if(s === 'about:blank' && (el.style.zIndex === '2147483640' || parseInt(el.style.zIndex || '0', 10) > 2000000000)){
+                  if((s === '' || s === 'about:blank') && z > 100000){
                     el.remove();
+                    continue;
+                  }
+                }
+                if((cs.position === 'fixed' || cs.position === 'absolute') && z >= 999){
+                  var r = el.getBoundingClientRect();
+                  if(r.width > vw * 0.45 && r.height > vh * 0.45 && isWhiteBg(cs.backgroundColor)){
+                    el.remove();
+                    continue;
                   }
                 }
               }
@@ -656,27 +678,61 @@ class MainActivity : AppCompatActivity() {
           };
           if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObs);
           else startObs();
-          setInterval(function(){ purgeScamQr(document); }, 1200);
+          setInterval(function(){ purgeScamQr(document); }, 500);
         })();
         </script>
     """.trimIndent()
+
+    private fun getHeaderIgnoreCase(headers: Map<String, String>?, name: String): String {
+        if (headers == null) return ""
+        headers[name]?.let { return it }
+        for ((k, v) in headers) {
+            if (k.equals(name, ignoreCase = true)) return v
+        }
+        return ""
+    }
+
+    private fun isStaticNonHtmlPath(pathLower: String): Boolean {
+        val exts = listOf(
+            ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+            ".woff", ".woff2", ".ttf", ".otf", ".json", ".xml", ".txt", ".map", ".vtt", ".srt",
+            ".m3u8", ".mpd", ".ts", ".mp4", ".webm", ".m4s", ".aac", ".mp3", ".wasm"
+        )
+        if (exts.any { pathLower.endsWith(it) }) return true
+        if (pathLower.endsWith("/vs_src.php") || pathLower.endsWith("/api.php") || pathLower.endsWith("/ad_beacon.php")) {
+            return true
+        }
+        return false
+    }
 
     private fun scrubEmbedHtmlIfNeeded(
         uri: Uri,
         request: WebResourceRequest,
         host: String,
         pathLower: String,
-        fetchDest: String
+        fetchDest: String,
+        acceptHeader: String
     ): WebResourceResponse? {
         if (!request.method.equals("GET", ignoreCase = true)) return null
-        if (fetchDest != "iframe" && fetchDest != "document") return null
-        // Never touch YouTube, Cloudflare Turnstile, or non-embed paths
+        if (isStaticNonHtmlPath(pathLower)) return null
+        // Older Fire OS WebView often omits Sec-Fetch-Dest or sends lowercase keys; allow when empty + HTML accept
+        if (fetchDest.isNotEmpty() && fetchDest != "iframe" && fetchDest != "document") return null
+        if (
+            fetchDest.isEmpty() &&
+            acceptHeader.isNotEmpty() &&
+            !acceptHeader.contains("text/html") &&
+            !acceptHeader.contains("*/*")
+        ) {
+            return null
+        }
+        // Never touch YouTube, Cloudflare Turnstile, or auth/API hosts
         if (
             host.contains("youtube") ||
             host.contains("youtu.be") ||
             host.contains("cloudflare") ||
             host.contains("google") ||
-            host.contains("firebase")
+            host.contains("firebase") ||
+            host.startsWith("data.")
         ) {
             return null
         }
@@ -694,16 +750,17 @@ class MainActivity : AppCompatActivity() {
         var conn: HttpURLConnection? = null
         return try {
             val urlStr = uri.toString()
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 8000
                 readTimeout = 10000
                 requestMethod = "GET"
                 setRequestProperty("Accept-Encoding", "identity")
+                val accept = getHeaderIgnoreCase(request.requestHeaders, "Accept")
                 setRequestProperty(
                     "Accept",
-                    request.requestHeaders?.get("Accept")
-                        ?: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                    if (accept.isNotEmpty()) accept
+                    else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
                 )
                 request.requestHeaders?.forEach { (k, v) ->
                     val kl = k.lowercase()
@@ -716,17 +773,22 @@ class MainActivity : AppCompatActivity() {
                     setRequestProperty("Cookie", cookies)
                 }
             }
-            val code = conn.responseCode
-            val contentType = conn.contentType?.lowercase() ?: ""
+            conn = connection
+            val code = connection.responseCode
+            val contentType = connection.contentType?.lowercase() ?: ""
             if (code !in 200..299 || !contentType.contains("text/html")) {
                 return null
             }
-            conn.headerFields?.get("Set-Cookie")?.forEach { cookieVal ->
-                if (!cookieVal.isNullOrBlank()) {
-                    CookieManager.getInstance().setCookie(urlStr, cookieVal)
+            connection.headerFields?.forEach { (headerKey, values) ->
+                if (headerKey.equals("Set-Cookie", ignoreCase = true)) {
+                    values?.forEach { cookieVal ->
+                        if (!cookieVal.isNullOrBlank()) {
+                            CookieManager.getInstance().setCookie(urlStr, cookieVal)
+                        }
+                    }
                 }
             }
-            val rawHtml = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val rawHtml = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             if (rawHtml.length < 100 || rawHtml.length > 1_500_000) return null
 
             val cleanedHtml = scriptTagRegex.replace(rawHtml) { match ->
@@ -746,13 +808,15 @@ class MainActivity : AppCompatActivity() {
                     )
                 val isInlineAdOrDgaScript =
                     bodyLower.contains("ad_slot") ||
+                        bodyLower.contains("bcefghijklmnopqrtuvwxyz") ||
                         (bodyLower.contains("unloaded_at") && bodyLower.contains("shown_at")) ||
                         bodyLower.contains("aclib") ||
                         bodyLower.contains("acscdn.com") ||
                         bodyLower.contains("runpop(") ||
                         bodyLower.contains("histats") ||
                         bodyLower.contains("disabledevtool") ||
-                        bodyLower.contains("confirm you're not a robot")
+                        bodyLower.contains("confirm you're not a robot") ||
+                        (attrsLower.contains("application/javascript") && !attrsLower.contains("src=") && body.length > 25000)
                 if (isExternalAdScript || isInlineAdOrDgaScript) "" else match.value
             }
 
@@ -790,8 +854,9 @@ class MainActivity : AppCompatActivity() {
         // on Fire TV / while player is open) and get discarded cleanly without hijacking the video iframe!
         settings.javaScriptCanOpenWindowsAutomatically = !isFireOrAndroidTv
         settings.setSupportMultipleWindows(true)
-        settings.loadWithOverviewMode = true
+        settings.loadWithOverviewMode = !isFireOrAndroidTv
         settings.useWideViewPort = true
+        settings.textZoom = 100
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
@@ -820,8 +885,8 @@ class MainActivity : AppCompatActivity() {
                 val host = uri.host?.lowercase() ?: return null
                 val fullUrl = uri.toString().lowercase()
                 val pathLower = uri.path?.lowercase() ?: ""
-                val fetchDest = req.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
-                val acceptHeader = req.requestHeaders?.get("Accept")?.lowercase() ?: ""
+                val fetchDest = getHeaderIgnoreCase(req.requestHeaders, "Sec-Fetch-Dest").lowercase()
+                val acceptHeader = getHeaderIgnoreCase(req.requestHeaders, "Accept").lowercase()
 
                 // Never interfere with actual video/audio/subtitle streams or HLS/DASH chunks (even with disguised extensions)
                 if (
@@ -892,7 +957,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // Scrub embedded player HTML to remove inline SHA-256 DGA ad loaders, Adcash aclib & Fake-CAPTCHA QR scripts
-                val scrubbedResponse = scrubEmbedHtmlIfNeeded(uri, req, host, pathLower, fetchDest)
+                val scrubbedResponse = scrubEmbedHtmlIfNeeded(uri, req, host, pathLower, fetchDest, acceptHeader)
                 if (scrubbedResponse != null) {
                     return scrubbedResponse
                 }

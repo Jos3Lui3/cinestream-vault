@@ -304,8 +304,8 @@ export const PaginatedSwimlaneRow: React.FC<PaginatedSwimlaneRowProps> = ({
         <div
           ref={scrollerRef}
           data-tv-row-group="true"
-          className={`flex items-start gap-4 overflow-x-auto scrollbar-none scroll-smooth ${
-            isTvMode ? 'py-3 px-2' : 'pb-2 pt-0.5 gap-3.5 sm:gap-4'
+          className={`flex items-start gap-4 overflow-x-auto scrollbar-none ${
+            isTvMode ? 'py-3 px-2' : 'pb-2 pt-0.5 gap-3.5 sm:gap-4 scroll-smooth'
           }`}
         >
           {displayedItems.map(item => (
