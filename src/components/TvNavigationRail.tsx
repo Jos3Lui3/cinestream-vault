@@ -13,6 +13,7 @@ import {
   User
 } from 'lucide-react';
 import { CloudUserSummary } from './DeviceSyncView';
+import { usePWAInstall, WEB_APP_VERSION } from '../hooks/usePWAInstall';
 
 export type TvNavSection =
   | 'explore'
@@ -43,6 +44,11 @@ export const TvNavigationRail: React.FC<TvNavigationRailProps> = ({
   onExitTvMode,
   showExitTvModeButton = false
 }) => {
+  const { isNativeAndroid, nativeVersion, nativeVersionCode } = usePWAInstall();
+  const versionLabel = isNativeAndroid && nativeVersion
+    ? `APK v${nativeVersion}${nativeVersionCode ? ` · #${nativeVersionCode}` : ''}`
+    : `Web v${WEB_APP_VERSION}`;
+
   const navItems: Array<{
     id: TvNavSection;
     label: string;
@@ -129,9 +135,14 @@ export const TvNavigationRail: React.FC<TvNavigationRailProps> = ({
           </button>
         )}
 
-        <p className="px-2 pt-1 text-[10px] text-slate-500 leading-snug">
-          Atrás: volver al menú · ≡: opciones
-        </p>
+        <div className="px-2 pt-1 flex flex-col gap-0.5">
+          <p className="text-[11px] font-mono font-bold text-amber-400/90 tracking-tight">
+            {versionLabel}
+          </p>
+          <p className="text-[10px] text-slate-500 leading-snug">
+            Atrás: volver al menú · ≡: opciones
+          </p>
+        </div>
       </div>
     </aside>
   );

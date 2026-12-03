@@ -37,6 +37,7 @@ import { AppPackagingView } from './AppPackagingView';
 import { CloudUserSummary, DeviceSyncView } from './DeviceSyncView';
 import { DomainManagerView } from './DomainManagerView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { usePWAInstall, WEB_APP_VERSION } from '../hooks/usePWAInstall';
 
 export type SettingsSubTab = 'general' | 'profiles' | 'sync' | 'app' | 'domains' | 'data';
 
@@ -165,6 +166,10 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   onLockCurrentProfile
 }) => {
   const [subTab, setSubTab] = useState<SettingsSubTab>(initialSection);
+  const { isNativeAndroid, nativeVersion, nativeVersionCode } = usePWAInstall();
+  const versionSummary = isNativeAndroid && nativeVersion
+    ? `APK v${nativeVersion}${nativeVersionCode ? ` (código ${nativeVersionCode})` : ''} · Web v${WEB_APP_VERSION}`
+    : `Web v${WEB_APP_VERSION}`;
   const [animeDomainDraft, setAnimeDomainDraft] = useState<string>(syncedAnimeDomain);
   const [animeDomainSaved, setAnimeDomainSaved] = useState<boolean>(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState<boolean>(false);
@@ -281,13 +286,47 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   if (isTvMode) {
     return (
       <div className="flex flex-col gap-6 max-w-4xl">
-        <div className="pb-4 border-b border-slate-800/80">
-          <h2 className="font-display text-2xl font-bold text-white tracking-tight">
-            Ajustes de Fire TV
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">
-            Solo lo esencial para tu televisor. Las opciones avanzadas (espejos manuales, respaldos JSON y E2EE) se configuran desde tu teléfono Android y se sincronizan solas.
-          </p>
+        <div className="pb-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <img
+              src="/pwa-192x192.png"
+              alt="Icono actual de La App"
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-2xl object-cover border border-amber-500/40 shadow-lg shrink-0"
+            />
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-white tracking-tight">
+                Ajustes de Fire TV
+              </h2>
+              <p className="text-sm text-slate-400 mt-0.5">
+                Solo lo esencial para tu televisor. Las opciones avanzadas se configuran desde tu teléfono Android y se sincronizan solas.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <div
+              title="Evolución de La App: icono original → diseño actual"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800"
+            >
+              <img
+                src="/pwa-512x512-original.png"
+                alt="Icono original v1"
+                referrerPolicy="no-referrer"
+                className="w-6 h-6 rounded-md object-cover opacity-80"
+              />
+              <span className="text-[10px] font-mono text-slate-500">→</span>
+              <img
+                src="/pwa-192x192.png"
+                alt="Icono actual"
+                referrerPolicy="no-referrer"
+                className="w-6 h-6 rounded-md object-cover border border-amber-500/40"
+              />
+            </div>
+            <span className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-xs font-bold whitespace-nowrap">
+              {versionSummary}
+            </span>
+          </div>
         </div>
 
         {/* Block 1: Cuenta Google y Vinculación por QR */}
@@ -498,6 +537,31 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
       {/* SUB-TAB 1: GENERAL, UI TRANSLATION, SUBTITLES & TV MODE */}
       {subTab === 'general' && (
         <div className="flex flex-col gap-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/75 border border-slate-800/90 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-950/90 border border-slate-800">
+                <img
+                  src="/pwa-512x512-original.png"
+                  alt="Icono original de La App"
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-lg object-cover opacity-85"
+                />
+                <span className="text-[11px] font-mono text-slate-500">→</span>
+                <img
+                  src="/pwa-192x192.png"
+                  alt="Icono actual de La App"
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-lg object-cover border border-amber-500/40"
+                />
+              </div>
+              <div>
+                <p className="text-slate-200 font-semibold">La App · Origen → Actual</p>
+                <p className="text-[11px] text-slate-400">Evolución del emblema y versión instalada</p>
+              </div>
+            </div>
+            <span className="font-mono font-bold text-amber-400">{versionSummary}</span>
+          </div>
+
           {/* 1. Translate User Interface */}
           <section className="bg-[#11141E] border border-slate-800/90 rounded-2xl p-6 flex flex-col gap-5">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">

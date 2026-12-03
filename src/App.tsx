@@ -274,6 +274,7 @@ export default function App() {
     return INITIAL_IMDB_CATALOG;
   });
   const [heroIndex, setHeroIndex] = useState<number>(0);
+  const [liveHeroItems, setLiveHeroItems] = useState<MediaItem[]>([]);
   const [selectedServiceFilter, setSelectedServiceFilter] =
     useState<StreamingPlatformId>('all');
 
@@ -1227,7 +1228,64 @@ export default function App() {
     };
   }, []);
 
-  const heroItems = catalog.slice(0, 8);
+  // Dynamically populate the Home Hero Carousel with live trending movies, new releases & series from IMDb/Cinemeta
+  useEffect(() => {
+    let active = true;
+    const loadLiveHero = async () => {
+      try {
+        const [trendMoviesRes, newMoviesRes, trendSeriesRes] = await Promise.all([
+          fetch(`/api/catalog/feed?category=social_trending_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=5`),
+          fetch(`/api/catalog/feed?category=new_releases_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=4`),
+          fetch(`/api/catalog/feed?category=social_trending_series&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=4`)
+        ]);
+        if (!active) return;
+
+        const parseItems = async (res: Response): Promise<MediaItem[]> => {
+          if (!res.ok) return [];
+          const data = (await res.json()) as { items?: MediaItem[] };
+          return Array.isArray(data.items) ? data.items : [];
+        };
+
+        const [tm, nm, ts] = await Promise.all([
+          parseItems(trendMoviesRes),
+          parseItems(newMoviesRes),
+          parseItems(trendSeriesRes)
+        ]);
+        if (!active) return;
+
+        // Interleave trending movies, new releases, and trending series for a fresh varied hero banner
+        const combined: MediaItem[] = [];
+        const seen = new Set<string>();
+        const maxLen = Math.max(tm.length, nm.length, ts.length);
+        for (let i = 0; i < maxLen && combined.length < 10; i++) {
+          for (const bucket of [tm, ts, nm]) {
+            const candidate = bucket[i];
+            if (candidate && candidate.imdbId && !seen.has(candidate.imdbId)) {
+              seen.add(candidate.imdbId);
+              combined.push(candidate);
+              if (combined.length >= 10) break;
+            }
+          }
+        }
+        if (combined.length > 0) {
+          setLiveHeroItems(combined);
+          setHeroIndex(0);
+        }
+      } catch {
+        // Keep fallback catalog silently
+      }
+    };
+    void loadLiveHero();
+    return () => {
+      active = false;
+    };
+  }, [selectedServiceFilter]);
+
+  const rawHeroPool = liveHeroItems.length > 0 ? liveHeroItems : catalog.slice(0, 8);
+  const filteredHeroPool = activeProfile?.isKidsMode
+    ? rawHeroPool.filter(item => isItemAllowedInKidsMode(item.genres, item.contentRating))
+    : rawHeroPool;
+  const heroItems = (filteredHeroPool.length > 0 ? filteredHeroPool : catalog.slice(0, 8)).slice(0, 10);
   const currentHeroItem = heroItems[heroIndex % Math.max(1, heroItems.length)] || catalog[0];
 
   // Auto-advance Hero Carousel every 8 seconds when on Explore tab and no modal is open

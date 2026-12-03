@@ -264,8 +264,11 @@ class MainActivity : AppCompatActivity() {
             "/ads/",
             "/adserver",
             "vast.xml",
-            "/vast",
-            "vmap",
+            "/vast.xml",
+            "/vast/",
+            "/vast?",
+            "/vmap",
+            "vmap.xml",
             "/vpaid",
             "ima3.js",
             "preroll",
@@ -304,8 +307,11 @@ class MainActivity : AppCompatActivity() {
 
         private val VAST_URL_FRAGMENTS = listOf(
             "vast.xml",
-            "/vast",
-            "vmap",
+            "/vast.xml",
+            "/vast/",
+            "/vast?",
+            "/vmap",
+            "vmap.xml",
             "/vpaid",
             "preroll",
             "midroll",
@@ -314,10 +320,10 @@ class MainActivity : AppCompatActivity() {
         )
 
         private val SAFE_MEDIA_EXTENSIONS = listOf(
-            ".m3u8", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s", ".aac", ".m4a"
+            ".m3u8", ".m3u", ".ts", ".mp4", ".webm", ".vtt", ".srt", ".key", ".mpd", ".m4s", ".aac", ".m4a"
         )
 
-        // Core first-party & metadata hosts that MUST NEVER be blocked by any ad list
+        // Core first-party, player library & metadata hosts that MUST NEVER be blocked by any ad list
         private val SAFE_WHITELIST_HOSTS = listOf(
             "run.app",
             "localhost",
@@ -357,6 +363,11 @@ class MainActivity : AppCompatActivity() {
             "anilist.co",
             "github.com",
             "githubusercontent.com",
+            "cdnjs.cloudflare.com",
+            "cdn.jsdelivr.net",
+            "unpkg.com",
+            "jwpcdn.com",
+            "jwpsrv.com",
             "vidsrc.sh",
             "vidsrc.icu",
             "vidsrc.cc",
@@ -366,9 +377,22 @@ class MainActivity : AppCompatActivity() {
             "vidsrc.in",
             "vidsrc.pm",
             "vidsrc.net",
+            "vidsrc.pro",
+            "vidsrc.vip",
+            "vidsrc.nl",
+            "vidsrc.dev",
+            "vidsrc.stream",
+            "vidsrcto.com",
             "vidsrc-embed.ru",
             "vidsrc-embed.su",
-            "cloudnestra.com"
+            "cloudnestra.com",
+            "2embed.cc",
+            "autoembed.cc",
+            "embed.su",
+            "vidlink.pro",
+            "multiembed.mov",
+            "superembed.stream",
+            "moviesapi.club"
         )
 
         // Trusted Google Auth / Firebase popup domains allowed inside OAuth overlay (Android Mobile)
@@ -390,10 +414,6 @@ class MainActivity : AppCompatActivity() {
         // Clean modern Chrome Mobile UA (matches Blink WebView engine without "; wv)" token)
         private const val GOOGLE_AUTH_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
-
-        // Clean Desktop Chrome UA for Fire TV Stick (prevents ad networks from serving Smart-TV QR-code scams!)
-        private const val FIRE_TV_DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -531,14 +551,18 @@ class MainActivity : AppCompatActivity() {
                             connectTimeout = 8000
                             readTimeout = 15000
                             requestMethod = "GET"
-                            setRequestProperty("User-Agent", FIRE_TV_DESKTOP_USER_AGENT)
+                            setRequestProperty("User-Agent", GOOGLE_AUTH_USER_AGENT)
                         }
                         if (conn.responseCode in 200..299) {
                             BufferedReader(InputStreamReader(conn.inputStream)).useLines { lines ->
                                 lines.forEach { raw ->
                                     val trimmed = raw.trim().lowercase()
                                     if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                                        val token = trimmed.substringAfterLast(' ').substringAfterLast('\t')
+                                        val token = trimmed
+                                            .substringAfterLast(' ')
+                                            .substringAfterLast('\t')
+                                            .removePrefix("*.")
+                                            .removePrefix(".")
                                         if (token.contains(".") && !token.contains("/") && !token.startsWith("0.0.0.0") && !token.startsWith("127.0.0.1")) {
                                             downloaded.add(token)
                                         }
@@ -594,26 +618,23 @@ class MainActivity : AppCompatActivity() {
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
-        // Fire TV authenticates via QR code (never OAuth popup), so disable window.open() at Chromium engine level!
+        // Keep setSupportMultipleWindows(true) so target="_blank" ad clicks go to onCreateWindow (which returns false
+        // on Fire TV / while player is open) and get discarded cleanly without hijacking the video iframe!
         settings.javaScriptCanOpenWindowsAutomatically = !isFireOrAndroidTv
-        settings.setSupportMultipleWindows(!isFireOrAndroidTv)
+        settings.setSupportMultipleWindows(true)
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
 
-        // Fire TV uses Desktop Chrome UA so ad networks STOP serving giant Smart-TV Fake-CAPTCHA QR scams!
-        // Android Mobile keeps clean Chrome Mobile UA (without "; wv)") so Google Sign-In works cleanly.
-        if (isFireOrAndroidTv) {
-            settings.userAgentString = FIRE_TV_DESKTOP_USER_AGENT
-        } else {
-            val defaultUa = settings.userAgentString
-            settings.userAgentString = defaultUa
-                .replace("; wv)", ")")
-                .replace("Version/4.0 ", "")
-        }
+        // Always derive User-Agent from the device's OWN native Android WebView UA (removing only "; wv)" and "Version/4.0 ").
+        // Spoofing Desktop Linux Chrome 131 on Fire TV breaks Fire OS hardware video decoding (black video with audio/subtitles).
+        val defaultUa = settings.userAgentString
+        settings.userAgentString = defaultUa
+            .replace("; wv)", ")")
+            .replace("Version/4.0 ", "")
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -630,9 +651,18 @@ class MainActivity : AppCompatActivity() {
                 val host = uri.host?.lowercase() ?: return null
                 val fullUrl = uri.toString().lowercase()
                 val pathLower = uri.path?.lowercase() ?: ""
+                val fetchDest = request.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
 
-                // Never interfere with actual video/audio/subtitle streams
-                if (SAFE_MEDIA_EXTENSIONS.any { pathLower.endsWith(it) }) {
+                // Never interfere with actual video/audio/subtitle streams or HLS chunks
+                if (
+                    fetchDest == "video" ||
+                    fetchDest == "audio" ||
+                    fetchDest == "track" ||
+                    SAFE_MEDIA_EXTENSIONS.any { pathLower.endsWith(it) } ||
+                    fullUrl.contains(".m3u8") ||
+                    fullUrl.contains(".mpd") ||
+                    pathLower.contains("/hls/")
+                ) {
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -661,7 +691,6 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                     // Blocked JS ad/anti-adblock loaders get a harmless 200 OK empty script so players never trigger anti-adblock walls
-                    val fetchDest = request.requestHeaders?.get("Sec-Fetch-Dest")?.lowercase() ?: ""
                     if (pathLower.endsWith(".js") || fetchDest == "script") {
                         val noopJs = "/* blocked */".toByteArray(Charsets.UTF_8)
                         return WebResourceResponse(
@@ -727,6 +756,7 @@ class MainActivity : AppCompatActivity() {
                         isNativeApp: true,
                         isFireTv: ${if (isFireOrAndroidTv) "true" else "false"},
                         versionName: "${BuildConfig.VERSION_NAME}",
+                        versionCode: ${BuildConfig.VERSION_CODE},
                         serverUrl: "${getConfiguredServerUrl()}"
                       };
                       window.dispatchEvent(new CustomEvent('cinestream:native-bridge-ready', {
@@ -1300,6 +1330,9 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun getVersionCode(): Int = BuildConfig.VERSION_CODE
 
         @JavascriptInterface
         fun openServerUrlDialog() {

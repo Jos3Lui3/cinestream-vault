@@ -5,10 +5,13 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+export const WEB_APP_VERSION = '1.0.7';
+
 export interface NativeAndroidBridgeInfo {
   isNativeApp: boolean;
   isFireTv: boolean;
   versionName?: string;
+  versionCode?: number;
   serverUrl?: string;
 }
 
@@ -19,6 +22,7 @@ declare global {
       isNativeApp?: () => boolean;
       isFireTv?: () => boolean;
       getAppVersion?: () => string;
+      getVersionCode?: () => number;
       openServerUrlDialog?: () => void;
       tapViewportPoint?: (xRatio: number, yRatio: number) => void;
       setTvPlayerOpen?: (open: boolean) => void;
@@ -33,10 +37,12 @@ function readNativeBridgeInfo(): NativeAndroidBridgeInfo | null {
     return window.__CINESTREAM_NATIVE_ANDROID__;
   }
   if (window.CineStreamNative?.isNativeApp?.()) {
+    const rawCode = window.CineStreamNative.getVersionCode?.();
     return {
       isNativeApp: true,
       isFireTv: Boolean(window.CineStreamNative.isFireTv?.()),
-      versionName: window.CineStreamNative.getAppVersion?.()
+      versionName: window.CineStreamNative.getAppVersion?.(),
+      versionCode: typeof rawCode === 'number' && rawCode > 0 ? rawCode : undefined
     };
   }
   return null;
@@ -124,6 +130,7 @@ export function usePWAInstall() {
     isNativeAndroid: Boolean(nativeInfo?.isNativeApp),
     isFireTvApk: Boolean(nativeInfo?.isFireTv),
     nativeVersion: nativeInfo?.versionName ?? null,
+    nativeVersionCode: nativeInfo?.versionCode ?? null,
     nativeServerUrl: nativeInfo?.serverUrl ?? null,
     openNativeServerUrlDialog,
     install
