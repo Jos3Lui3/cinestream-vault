@@ -9,11 +9,25 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.12',
+    versionCode: 13,
+    date: 'Dic 2026',
+    title: 'Calidad HD inmediata, barra interactiva y episodios en Fire TV + Historial, Sagas y Anime',
+    isCurrent: true,
+    highlights: [
+      'Reproductor nativo Fire TV mejorado: ahora inicia directamente en la máxima calidad HD disponible (con selector HD Máx / Auto / 720p), permite moverse libremente por cualquier punto de la barra de tiempo con el control remoto (Arriba → Izquierda/Derecha → OK) e incorpora selector completo de Temporadas, Episodios y botón Siguiente Episodio para series.',
+      'Nueva lista permanente «Historial» dentro de Mi Lista: guarda todo lo que abras o reproduzcas aunque lo borres de Continuar Viendo o de tus listas, con opción de vaciar todo o seleccionar títulos específicos para eliminar en el orden que quieras.',
+      'Navegación fluida en Mi Lista: el cursor ya baja y sube sin atascarse entre filas, con tarjetas limpias (centro abre la ficha, abajo solo botón de Play con porcentaje y botón Eliminar).',
+      'Sagas corregidas: todas inician contraídas de verdad y al bajar desde Ranking IMDb el cursor cae directamente en «Desplegar todas».',
+      'Anime renovado: el banner superior ahora rota automáticamente entre varios animes destacados con botones Anterior y Siguiente, y se eliminó el botón redundante de buscador IMDb.',
+      'Interfaz limpia en Android y Fire TV: ocultados los avisos de «Abrir en Firefox» dentro de la APK (se mantienen solo en navegador web), póster oficial de Band of Brothers corregido y banner de bienvenida en Inicio con actualización automática periódica.',
+    ],
+  },
+  {
     version: '1.0.11',
     versionCode: 12,
     date: 'Dic 2026',
     title: 'Reproductor nativo ExoPlayer en Fire TV (cero pantallas negras) y pósteres uniformes en Mi Lista',
-    isCurrent: true,
     highlights: [
       'Nuevo motor de reproducción 100% nativo en Fire TV (Android Media3 ExoPlayer por hardware): en lugar de depender del WebView de Fire OS para dibujar el video, La App captura el flujo directo y lo reproduce en una superficie de hardware nativa de Android, eliminando por completo las pantallas negras con audio, los recortes a mitad de pantalla y los menús atascados de El Sitio.',
       'Control remoto nativo en Fire TV durante la reproducción: OK pausa/reanuda, Izquierda/Derecha adelantan o retroceden 10s, Arriba/Abajo abren la barra limpia de La App con subtítulos en español, cambio de servidor y salida con guardado automático de progreso en la nube.',

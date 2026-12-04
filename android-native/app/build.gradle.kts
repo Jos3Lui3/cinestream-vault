@@ -25,8 +25,8 @@ android {
         applicationId = "com.cinestream.vault"
         minSdk = 22 // Compatible con Android 5.1+ y todos los Amazon Fire TV Stick (Lite, HD, 4K, 4K Max)
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.11"
+        versionCode = 13
+        versionName = "1.0.12"
 
         buildConfigField("String", "APP_BASE_URL", "\"${appUrlProp.trim().trimEnd('/')}\"")
     }

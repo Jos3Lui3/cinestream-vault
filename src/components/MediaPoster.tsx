@@ -28,6 +28,12 @@ const TONE_ACCENT_STROKE: Record<MediaItem['accentTone'], string> = {
   slate: '#94A3B8'
 };
 
+// Verified official IMDb CDN poster overrides for titles whose upstream metahub.space image is mismatched
+export const VERIFIED_POSTER_OVERRIDES: Record<string, string> = {
+  tt0185906:
+    'https://m.media-amazon.com/images/M/MV5BYjdlNGJlYjQtMDU2Mi00ZjA1LWEwYzgtYzlmNDM5MmE1ZGUwXkEyXkFqcGc@._V1_UX600_.jpg'
+};
+
 export const MediaPoster: React.FC<MediaPosterProps> = ({
   item,
   className = '',
@@ -37,8 +43,12 @@ export const MediaPoster: React.FC<MediaPosterProps> = ({
 }) => {
   const [imgError, setImgError] = useState(false);
 
+  const normalizedId = (item.imdbId || '').trim().toLowerCase();
+  const verifiedOverride = VERIFIED_POSTER_OVERRIDES[normalizedId];
+
   // Automatic official IMDb poster URL resolution via Cinemeta Metahub if posterUrl is empty
   const resolvedPosterUrl =
+    verifiedOverride ||
     item.posterUrl ||
     (/^tt\d{6,10}$/i.test(item.imdbId)
       ? `https://images.metahub.space/poster/medium/${item.imdbId}/img`

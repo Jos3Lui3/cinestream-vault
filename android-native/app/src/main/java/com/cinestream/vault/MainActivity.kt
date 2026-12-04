@@ -513,6 +513,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                override fun onSelectEpisode(season: Int, episode: Int) {
+                    hasLaunchedNativeForCurrentLoad = false
+                    nativeBypassedForCurrentLoad = false
+                    capturedStreamHost = ""
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-select-episode', { detail: { season: $season, episode: $episode } }));",
+                            null
+                        )
+                    }
+                }
+
                 override fun onRequestClosePlayer(finalSeconds: Int, durationSeconds: Int) {
                     hasLaunchedNativeForCurrentLoad = false
                     nativeBypassedForCurrentLoad = false
@@ -1924,6 +1936,11 @@ class MainActivity : AppCompatActivity() {
             nativeBypassedForCurrentLoad = false
             capturedStreamHost = ""
             nativeTvPlayer?.setMetadata(title)
+        }
+
+        @JavascriptInterface
+        fun setTvSeriesData(isSeries: Boolean, season: Int, episode: Int, seasonsJson: String) {
+            nativeTvPlayer?.setSeriesData(isSeries, season, episode, seasonsJson)
         }
 
         @JavascriptInterface

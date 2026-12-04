@@ -297,11 +297,63 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
       }));
   }, [localCatalogAnime, watchProgress]);
 
-  // Featured Spotlight Hero (top trending anime with landscape banner if available)
-  const spotlightAnime = useMemo<NativeAnimeItem | null>(() => {
-    const withBanner = trendingList.find(a => a.backdropUrl && a.backdropUrl !== a.posterUrl);
-    return withBanner || trendingList[0] || airingList[0] || null;
-  }, [trendingList, airingList]);
+  const isNativeApp =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { __CINESTREAM_NATIVE_ANDROID__?: { isNativeApp?: boolean } })
+        .__CINESTREAM_NATIVE_ANDROID__?.isNativeApp ||
+        window.CineStreamNative?.isNativeApp?.()
+    );
+
+  // Featured Rotating Spotlight Carousel (up to 8 trending & airing anime with landscape banners)
+  const spotlightItems = useMemo<NativeAnimeItem[]>(() => {
+    const seen = new Set<number>();
+    const combined: NativeAnimeItem[] = [];
+    const pools = [...trendingList, ...airingList, ...topRatedList];
+    // Prioritize titles with wide landscape banners first
+    for (const a of pools) {
+      if (a && a.backdropUrl && a.backdropUrl !== a.posterUrl && !seen.has(a.anilistId)) {
+        seen.add(a.anilistId);
+        combined.push(a);
+        if (combined.length >= 8) break;
+      }
+    }
+    if (combined.length < 6) {
+      for (const a of pools) {
+        if (a && !seen.has(a.anilistId)) {
+          seen.add(a.anilistId);
+          combined.push(a);
+          if (combined.length >= 8) break;
+        }
+      }
+    }
+    return combined;
+  }, [trendingList, airingList, topRatedList]);
+
+  const [spotlightIndex, setSpotlightIndex] = useState<number>(0);
+  const spotlightManualPauseUntilRef = useRef<number>(0);
+
+  const stepSpotlight = useCallback(
+    (delta: number) => {
+      if (spotlightItems.length <= 1) return;
+      spotlightManualPauseUntilRef.current = Date.now() + 15000;
+      setSpotlightIndex(prev => (prev + delta + spotlightItems.length) % spotlightItems.length);
+    },
+    [spotlightItems.length]
+  );
+
+  // Auto-advance Anime Hero Carousel every 9 seconds
+  useEffect(() => {
+    if (spotlightItems.length <= 1 || unresolvedFallbackAnime) return;
+    const timer = setInterval(() => {
+      if (Date.now() < spotlightManualPauseUntilRef.current) return;
+      setSpotlightIndex(prev => (prev + 1) % spotlightItems.length);
+    }, 9000);
+    return () => clearInterval(timer);
+  }, [spotlightItems.length, unresolvedFallbackAnime]);
+
+  const spotlightAnime =
+    spotlightItems[spotlightIndex % Math.max(1, spotlightItems.length)] || null;
 
   // Resolve any AniList anime into a native IMDb MediaItem (with instant local & memory cache)
   const resolveNativeAnimeItem = useCallback(
@@ -663,15 +715,46 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                 <span>Ver Capítulos en El Sitio</span>
               </button>
 
-              <button
-                type="button"
-                onClick={onOpenImdbSearch}
-                className="min-h-[48px] px-5 py-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-sm flex items-center gap-2 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:scale-[1.03]"
-              >
-                <Search className="w-4 h-4 text-amber-400" />
-                <span>Buscador IMDb</span>
-              </button>
+              {spotlightItems.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => stepSpotlight(-1)}
+                    aria-label="Anime destacado anterior"
+                    className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-sm flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                  >
+                    <ChevronLeft className="w-4 h-4 text-amber-400" />
+                    <span>Anterior</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepSpotlight(1)}
+                    aria-label="Siguiente anime destacado"
+                    className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-sm flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                  >
+                    <span>Siguiente</span>
+                    <ChevronRight className="w-4 h-4 text-amber-400" />
+                  </button>
+                </>
+              )}
             </div>
+
+            {spotlightItems.length > 1 && (
+              <div className="flex items-center gap-1.5 pt-1" aria-hidden="true">
+                {spotlightItems.map((item, idx) => {
+                  const isCurrent =
+                    idx === spotlightIndex % Math.max(1, spotlightItems.length);
+                  return (
+                    <span
+                      key={item.anilistId}
+                      className={`h-1.5 rounded-full transition-all duration-300 ${
+                        isCurrent ? 'w-7 bg-amber-400' : 'w-2 bg-white/25'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -881,7 +964,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
                   <Search className="w-4 h-4" />
                   <span>Buscar directamente en IMDb</span>
                 </button>
-                {activeSearchQuery && (
+                {activeSearchQuery && !isNativeApp && (
                   <a
                     href={buildFirefoxIntent(
                       `${externalBaseUrl}/catalogo?search=${encodeURIComponent(activeSearchQuery)}`
@@ -1125,7 +1208,8 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
         </div>
       )}
 
-      {/* QUIET DISCREET BACKUP DOMAIN FOOTER (Only for rare titles missing on El Sitio) */}
+      {/* QUIET DISCREET BACKUP DOMAIN FOOTER (Web browsers only; hidden inside Native APK) */}
+      {!isNativeApp && (
       <section className="pt-4 border-t border-slate-800/70 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
           <p>
@@ -1179,6 +1263,7 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
           </form>
         )}
       </section>
+      )}
 
       {/* RARE-TITLE FALLBACK MODAL (Shown ONLY when an obscure anime has no IMDb ID at all) */}
       {unresolvedFallbackAnime && (
@@ -1240,28 +1325,32 @@ export const AnimeHubView: React.FC<AnimeHubViewProps> = ({
               </p>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <a
-                  href={buildFirefoxIntent(
-                    `${externalBaseUrl}/catalogo?search=${encodeURIComponent(
-                      unresolvedFallbackAnime.title
-                    )}`
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
-                >
-                  <span>Abrir en Respaldo / Firefox</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {!isNativeApp && (
+                  <a
+                    href={buildFirefoxIntent(
+                      `${externalBaseUrl}/catalogo?search=${encodeURIComponent(
+                        unresolvedFallbackAnime.title
+                      )}`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white"
+                  >
+                    <span>Abrir en Respaldo / Firefox</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setUnresolvedFallbackAnime(null);
                     onOpenImdbSearch();
                   }}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                  className={`${
+                    isNativeApp ? 'flex-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold' : 'bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-semibold'
+                  } min-h-[44px] px-4 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400`}
                 >
-                  <Search className="w-3.5 h-3.5 text-amber-400" />
+                  <Search className={`w-3.5 h-3.5 ${isNativeApp ? 'text-slate-950' : 'text-amber-400'}`} />
                   <span>Buscar en IMDb</span>
                 </button>
               </div>

@@ -210,6 +210,13 @@ export const SportsHubView: React.FC = () => {
 
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  const isNativeApp =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { __CINESTREAM_NATIVE_ANDROID__?: { isNativeApp?: boolean } })
+        .__CINESTREAM_NATIVE_ANDROID__?.isNativeApp ||
+        window.CineStreamNative?.isNativeApp?.()
+    );
 
   // User's personal custom sports sources (websites + .m3u8 streams)
   const [customSources, setCustomSources] = useState<CustomSportsSource[]>(() => {
@@ -1223,15 +1230,17 @@ export const SportsHubView: React.FC = () => {
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>{isHls ? 'Reproducir Directo' : 'Abrir Aquí'}</span>
                     </button>
-                    <a
-                      href={getLaunchHref(src.url, true)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <span>{isAndroidDevice ? 'Firefox' : 'Pestaña'}</span>
-                      <ExternalLink className="w-3 h-3 text-amber-400" />
-                    </a>
+                    {!isNativeApp && (
+                      <a
+                        href={getLaunchHref(src.url, true)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <span>{isAndroidDevice ? 'Firefox' : 'Pestaña'}</span>
+                        <ExternalLink className="w-3 h-3 text-amber-400" />
+                      </a>
+                    )}
                     {src.backupUrls && src.backupUrls.length > 0 && (
                       <button
                         type="button"
@@ -1293,15 +1302,17 @@ export const SportsHubView: React.FC = () => {
                 >
                   <Home className="w-4 h-4" />
                 </button>
-                <a
-                  href={getLaunchHref(inlineCurrentViewerUrl || activeViewerSource.url, true)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1"
-                >
-                  <span>{isAndroidDevice ? 'Firefox' : 'Pestaña'}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {!isNativeApp && (
+                  <a
+                    href={getLaunchHref(inlineCurrentViewerUrl || activeViewerSource.url, true)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <span>{isAndroidDevice ? 'Firefox' : 'Pestaña'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveViewerSource(null)}
@@ -1575,18 +1586,20 @@ export const SportsHubView: React.FC = () => {
                           <span>Inicio</span>
                         </button>
                       </div>
-                      <a
-                        href={getLaunchHref(
-                          modalCurrentViewerUrl || modalSelectedSource.url,
-                          true
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-amber-400 hover:underline font-semibold flex items-center gap-1"
-                      >
-                        <span>{isAndroidDevice ? 'Abrir en Firefox Anti-Ad' : 'Abrir en Pestaña'}</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+                      {!isNativeApp && (
+                        <a
+                          href={getLaunchHref(
+                            modalCurrentViewerUrl || modalSelectedSource.url,
+                            true
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-amber-400 hover:underline font-semibold flex items-center gap-1"
+                        >
+                          <span>{isAndroidDevice ? 'Abrir en Firefox Anti-Ad' : 'Abrir en Pestaña'}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
                     </div>
                   </div>
                 )

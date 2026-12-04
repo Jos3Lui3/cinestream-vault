@@ -79,15 +79,12 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [discoveredSaga, setDiscoveredSaga] = useState<MovieSaga | null>(null);
 
-  // Tree expansion state: sagas & sub-levels (matches <Saga -> Sublevel -> 1, 2, 3...)
+  // Tree expansion state: all sagas start collapsed by default (unless a specific saga was opened directly)
   const [expandedSagas, setExpandedSagas] = useState<Record<string, boolean>>(() => {
     if (initialSagaId) {
       return { [initialSagaId]: true };
     }
-    const topThree = sagas.slice(0, 3);
-    const initial: Record<string, boolean> = {};
-    for (const s of topThree) initial[s.id] = true;
-    return initial;
+    return {};
   });
 
   const [collapsedSubLevels, setCollapsedSubLevels] = useState<Record<string, boolean>>({});
@@ -290,74 +287,83 @@ export const SagasHubView: React.FC<SagasHubViewProps> = ({
           </div>
         </div>
 
-        {/* Search, Sort Mode & Expand/Collapse All */}
-        <div
-          data-tv-row-group="true"
-          className="flex flex-wrap items-center gap-2.5 shrink-0"
-        >
-          <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl">
-            {(
-              [
-                { id: 'imdb', label: '★ Ranking IMDb' },
-                { id: 'popular', label: 'Más Populares' },
-                { id: 'count', label: 'Más Entregas' }
-              ] as const
-            ).map(opt => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSortMode(opt.id)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  sortMode === opt.id
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+        {/* Two crisp horizontal control rows so Fire TV D-pad moves cleanly from Ranking IMDb -> Desplegar todas -> Categorías */}
+        <div className="flex flex-col gap-2.5 shrink-0">
+          {/* Row 1: Sort tabs + Search input */}
+          <div
+            data-tv-row-group="true"
+            className="flex flex-wrap sm:flex-nowrap items-center gap-2.5"
+          >
+            <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl">
+              {(
+                [
+                  { id: 'imdb', label: '★ Ranking IMDb' },
+                  { id: 'popular', label: 'Más Populares' },
+                  { id: 'count', label: 'Más Entregas' }
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSortMode(opt.id)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    sortMode === opt.id
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative min-w-[200px] flex-1 sm:w-[240px] sm:flex-none">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Buscar saga o película..."
+                className="w-full min-h-[42px] pl-9 pr-8 py-1.5 bg-[#11141E] border border-slate-800 rounded-xl text-xs sm:text-sm text-white placeholder:text-slate-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="relative min-w-[220px] flex-1 sm:flex-none">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Buscar saga o película..."
-              className="w-full min-h-[42px] pl-9 pr-8 py-1.5 bg-[#11141E] border border-slate-800 rounded-xl text-xs sm:text-sm text-white placeholder:text-slate-500"
-            />
-            {searchQuery && (
+          {/* Row 2: Expand/Collapse All + Add Custom Saga (aligned directly beneath Ranking IMDb) */}
+          <div
+            data-tv-row-group="true"
+            className="flex items-center gap-2.5"
+          >
+            <button
+              type="button"
+              onClick={handleToggleAllSagas}
+              className="min-h-[42px] px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Layers className="w-4 h-4 text-amber-400" />
+              <span>{allVisibleExpanded ? 'Contraer todas' : 'Desplegar todas'}</span>
+            </button>
+
+            {onAddCustomSaga && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Limpiar búsqueda"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                onClick={() => handleOpenAddModal(searchQuery.trim())}
+                className="min-h-[42px] px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-md transition-colors"
               >
-                <X className="w-4 h-4" />
+                <Plus className="w-4 h-4" />
+                <span>Agregar Saga</span>
               </button>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={handleToggleAllSagas}
-            className="min-h-[42px] px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Layers className="w-4 h-4 text-amber-400" />
-            <span>{allVisibleExpanded ? 'Contraer todas' : 'Desplegar todas'}</span>
-          </button>
-
-          {onAddCustomSaga && (
-            <button
-              type="button"
-              onClick={() => handleOpenAddModal(searchQuery.trim())}
-              className="min-h-[42px] px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shadow-md transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Agregar Saga</span>
-            </button>
-          )}
         </div>
       </div>
 

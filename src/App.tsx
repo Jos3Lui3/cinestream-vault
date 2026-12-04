@@ -86,6 +86,13 @@ import {
   saveProfilesStore
 } from './utils/profiles';
 import {
+  clearWatchHistory,
+  loadWatchHistory,
+  recordWatchHistoryItem,
+  removeWatchHistoryItems,
+  WatchHistoryItem
+} from './utils/watchHistory';
+import {
   decryptVaultPayload,
   deriveVaultAuthProof,
   EncryptedVaultPayload,
@@ -572,6 +579,55 @@ export default function App() {
   useEffect(() => {
     saveProfilesStore(profilesStore);
   }, [profilesStore]);
+
+  // Persistent per-profile Watch History (independent of Continue Watching & Custom Lists)
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>(() =>
+    loadWatchHistory(profilesStore.activeProfileId)
+  );
+
+  useEffect(() => {
+    setWatchHistory(loadWatchHistory(profilesStore.activeProfileId));
+  }, [profilesStore.activeProfileId]);
+
+  useEffect(() => {
+    const refreshHistory = () => {
+      setWatchHistory(loadWatchHistory(profilesStore.activeProfileId));
+    };
+    window.addEventListener('cinestream:remote-vault-applied', refreshHistory);
+    return () => {
+      window.removeEventListener('cinestream:remote-vault-applied', refreshHistory);
+    };
+  }, [profilesStore.activeProfileId]);
+
+  // Record every opened detail sheet into permanent History
+  useEffect(() => {
+    if (!selectedDetailItem?.imdbId) return;
+    setWatchHistory(recordWatchHistoryItem(profilesStore.activeProfileId, selectedDetailItem));
+  }, [selectedDetailItem, profilesStore.activeProfileId]);
+
+  // Record every played movie/series into permanent History
+  useEffect(() => {
+    if (!activePlayerItem?.item?.imdbId) return;
+    setWatchHistory(
+      recordWatchHistoryItem(
+        profilesStore.activeProfileId,
+        activePlayerItem.item,
+        activePlayerItem.season,
+        activePlayerItem.episode
+      )
+    );
+  }, [activePlayerItem, profilesStore.activeProfileId]);
+
+  const handleRemoveFromHistory = useCallback(
+    (imdbIds: string[]) => {
+      setWatchHistory(removeWatchHistoryItems(profilesStore.activeProfileId, imdbIds));
+    },
+    [profilesStore.activeProfileId]
+  );
+
+  const handleClearHistory = useCallback(() => {
+    setWatchHistory(clearWatchHistory(profilesStore.activeProfileId));
+  }, [profilesStore.activeProfileId]);
 
   // Keep active profile snapshot synced whenever account lists/progress/watchedEpisodes change
   useEffect(() => {
@@ -1237,15 +1293,15 @@ export default function App() {
     };
   }, []);
 
-  // Dynamically populate the Home Hero Carousel with live trending movies, new releases & series from IMDb/Cinemeta
+  // Dynamically populate & periodically refresh the Home Hero Carousel with live trending movies, new releases & series
   useEffect(() => {
     let active = true;
     const loadLiveHero = async () => {
       try {
         const [trendMoviesRes, newMoviesRes, trendSeriesRes] = await Promise.all([
-          fetch(`/api/catalog/feed?category=social_trending_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=5`),
-          fetch(`/api/catalog/feed?category=new_releases_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=4`),
-          fetch(`/api/catalog/feed?category=social_trending_series&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=4`)
+          fetch(`/api/catalog/feed?category=social_trending_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=8`),
+          fetch(`/api/catalog/feed?category=new_releases_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=6`),
+          fetch(`/api/catalog/feed?category=social_trending_series&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=6`)
         ]);
         if (!active) return;
 
@@ -1266,18 +1322,24 @@ export default function App() {
         const combined: MediaItem[] = [];
         const seen = new Set<string>();
         const maxLen = Math.max(tm.length, nm.length, ts.length);
-        for (let i = 0; i < maxLen && combined.length < 10; i++) {
+        for (let i = 0; i < maxLen && combined.length < 14; i++) {
           for (const bucket of [tm, ts, nm]) {
             const candidate = bucket[i];
             if (candidate && candidate.imdbId && !seen.has(candidate.imdbId)) {
               seen.add(candidate.imdbId);
               combined.push(candidate);
-              if (combined.length >= 10) break;
+              if (combined.length >= 14) break;
             }
           }
         }
         if (combined.length > 0) {
-          setLiveHeroItems(combined);
+          // Rotate starting offset by current 20-minute window so the welcome banner stays fresh on every visit
+          const timeSlotOffset = Math.floor(Date.now() / (20 * 60 * 1000)) % combined.length;
+          const rotated = [
+            ...combined.slice(timeSlotOffset),
+            ...combined.slice(0, timeSlotOffset)
+          ].slice(0, 10);
+          setLiveHeroItems(rotated);
           setHeroIndex(0);
         }
       } catch {
@@ -1285,8 +1347,12 @@ export default function App() {
       }
     };
     void loadLiveHero();
+    const refreshTimer = setInterval(() => {
+      void loadLiveHero();
+    }, 20 * 60 * 1000);
     return () => {
       active = false;
+      clearInterval(refreshTimer);
     };
   }, [selectedServiceFilter]);
 
@@ -2663,7 +2729,9 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span>
               {account.adShieldLevel === 'firefox_native'
-                ? t.statusBar.nativeFirefox
+                ? isInsideNativeAndroidApk()
+                  ? 'Escudo Nativo APK'
+                  : t.statusBar.nativeFirefox
                 : account.adShieldLevel === 'proxy'
                 ? t.statusBar.proxyAntiAd
                 : t.statusBar.sandboxHtml5}
@@ -3905,6 +3973,7 @@ export default function App() {
             lists={account.customLists}
             catalog={profileVisibleCatalog}
             watchProgress={account.watchProgress}
+            watchHistory={watchHistory}
             onPlayMedia={(item, season, episode) =>
               setActivePlayerItem({ item, season, episode })
             }
@@ -3915,6 +3984,8 @@ export default function App() {
             onClearList={handleClearCustomList}
             onToggleItemInList={handleToggleItemInList}
             onRemoveFromContinueWatching={handleRemoveFromContinueWatching}
+            onRemoveFromHistory={handleRemoveFromHistory}
+            onClearHistory={handleClearHistory}
             onOpenQuickActions={item => setQuickActionsItem(item)}
             onOpenImdbModal={() => setIsImdbModalOpen(true)}
           />

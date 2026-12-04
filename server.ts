@@ -17,6 +17,22 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'vault-store.json');
 
+// Verified official IMDb CDN poster overrides for titles whose upstream metahub.space image is mismatched
+const VERIFIED_POSTER_OVERRIDES: Record<string, string> = {
+  tt0185906:
+    'https://m.media-amazon.com/images/M/MV5BYjdlNGJlYjQtMDU2Mi00ZjA1LWEwYzgtYzlmNDM5MmE1ZGUwXkEyXkFqcGc@._V1_UX600_.jpg'
+};
+const resolveSafePosterUrl = (imdbId: string, preferred?: string | null): string => {
+  const clean = (imdbId || '').trim().toLowerCase();
+  if (VERIFIED_POSTER_OVERRIDES[clean]) {
+    return VERIFIED_POSTER_OVERRIDES[clean];
+  }
+  if (preferred && /^https?:\/\//i.test(preferred)) {
+    return preferred;
+  }
+  return `https://images.metahub.space/poster/medium/${clean}/img`;
+};
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
@@ -2014,10 +2030,7 @@ async function startServer() {
         }
       }
 
-      const finalPoster =
-        amazonPoster ||
-        m?.poster ||
-        `https://images.metahub.space/poster/medium/${cleanId}/img`;
+      const finalPoster = resolveSafePosterUrl(cleanId, amazonPoster || m?.poster);
       const finalBackdrop =
         tmdbBackdrop ||
         m?.background ||
@@ -2382,7 +2395,7 @@ async function startServer() {
           title: meta.name.trim(),
           type: mediaType,
           year: yearStr,
-          posterUrl: meta.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
+          posterUrl: resolveSafePosterUrl(imdbId, meta.poster),
           backdropUrl: `https://images.metahub.space/background/medium/${imdbId}/img`
         });
       };
@@ -2890,10 +2903,7 @@ async function startServer() {
       genresEs.push('Drama');
     }
 
-    const posterUrl =
-      raw.poster && /^https?:\/\//i.test(raw.poster)
-        ? raw.poster
-        : `https://images.metahub.space/poster/medium/${imdbId}/img`;
+    const posterUrl = resolveSafePosterUrl(imdbId, raw.poster);
     const backdropUrl =
       raw.background && /^https?:\/\//i.test(raw.background)
         ? raw.background
@@ -3256,9 +3266,10 @@ async function startServer() {
                           : '2h 00m';
 
                     const rawImg = t?.primaryImage?.url || '';
-                    const posterUrl = rawImg
-                      ? rawImg.replace('_V1_.jpg', '_V1_UX500_.jpg')
-                      : `https://images.metahub.space/poster/medium/${id}/img`;
+                    const posterUrl = resolveSafePosterUrl(
+                      id,
+                      rawImg ? rawImg.replace('_V1_.jpg', '_V1_UX500_.jpg') : ''
+                    );
                     const backdropUrl = `https://images.metahub.space/background/medium/${id}/img`;
                     const ratingNum = t?.ratingsSummary?.aggregateRating;
 

@@ -912,11 +912,23 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     );
   }, [isTvMode, item.title, item.type, season, episode, embedUrl, iframeKey, resumeStartAt]);
 
-  // Bridge Native Fire TV ExoPlayer events (started, progress, next server, closed, fallback) & VTT subtitles
+  // Sync full seasons & episodes map into Native Fire TV ExoPlayer drawer
+  useEffect(() => {
+    if (!isTvMode) return;
+    try {
+      const payload = item.type === 'series' ? JSON.stringify(liveSeasonsMap || {}) : '{}';
+      window.CineStreamNative?.setTvSeriesData?.(item.type === 'series', season, episode, payload);
+    } catch {
+      window.CineStreamNative?.setTvSeriesData?.(item.type === 'series', season, episode, '{}');
+    }
+  }, [isTvMode, item.type, season, episode, liveSeasonsMap]);
+
+  // Bridge Native Fire TV ExoPlayer events (started, progress, next server, select episode, closed, fallback) & VTT subtitles
   const nativeBridgeCallbacksRef = useRef({
     onStarted: () => {},
     onProgress: (_cur: number, _dur: number, _playing: boolean) => {},
     onNextServer: () => {},
+    onSelectEpisode: (_nextSeason: number, _nextEpisode: number) => {},
     onClosed: (_cur: number, _dur: number) => {},
     onFallback: () => {}
   });
@@ -942,6 +954,17 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     },
     onNextServer: () => {
       handleCycleNextMirror();
+    },
+    onSelectEpisode: (nextSeason: number, nextEpisode: number) => {
+      const safeS = Math.max(1, Math.round(nextSeason || 1));
+      const safeE = Math.max(1, Math.round(nextEpisode || 1));
+      setSeason(safeS);
+      setEpisode(safeE);
+      setResumeStartAt(0);
+      setElapsedSeconds(0);
+      setSubClockSeconds(0);
+      setIframeKey(prev => prev + 1);
+      persistCurrentProgress(0, safeS, safeE, durationSeconds);
     },
     onClosed: (cur: number, dur: number) => {
       if (cur >= 5) {
@@ -970,6 +993,14 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       );
     };
     const onNativeNextServer = () => nativeBridgeCallbacksRef.current.onNextServer();
+    const onNativeSelectEpisode = (e: Event) => {
+      const detail = (e as CustomEvent<{ season?: number; episode?: number }>).detail;
+      if (!detail) return;
+      nativeBridgeCallbacksRef.current.onSelectEpisode(
+        Number(detail.season || 1),
+        Number(detail.episode || 1)
+      );
+    };
     const onNativeClosed = (e: Event) => {
       const detail = (e as CustomEvent<{ currentTime?: number; duration?: number }>).detail;
       nativeBridgeCallbacksRef.current.onClosed(
@@ -988,6 +1019,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     window.addEventListener('cinestream:native-player-started', onNativeStarted);
     window.addEventListener('cinestream:native-player-progress', onNativeProgress);
     window.addEventListener('cinestream:native-player-next-server', onNativeNextServer);
+    window.addEventListener('cinestream:native-player-select-episode', onNativeSelectEpisode);
     window.addEventListener('cinestream:native-player-closed', onNativeClosed);
     window.addEventListener('cinestream:native-player-fallback', onNativeFallback);
     window.addEventListener('message', onVttMessage);
@@ -995,6 +1027,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       window.removeEventListener('cinestream:native-player-started', onNativeStarted);
       window.removeEventListener('cinestream:native-player-progress', onNativeProgress);
       window.removeEventListener('cinestream:native-player-next-server', onNativeNextServer);
+      window.removeEventListener('cinestream:native-player-select-episode', onNativeSelectEpisode);
       window.removeEventListener('cinestream:native-player-closed', onNativeClosed);
       window.removeEventListener('cinestream:native-player-fallback', onNativeFallback);
       window.removeEventListener('message', onVttMessage);
@@ -1659,7 +1692,13 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Salir</span>
               </button>
-            ) : (
+            ) : !(
+              typeof window !== 'undefined' &&
+              Boolean(
+                window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp ||
+                  window.CineStreamNative?.isNativeApp?.()
+              )
+            ) ? (
               <a
                 href={firefoxAndroidIntentUrl}
                 className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
@@ -1668,7 +1707,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 <span>Abrir en Firefox Anti-Ad</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
-            )}
+            ) : null}
           </div>
         </div>
 

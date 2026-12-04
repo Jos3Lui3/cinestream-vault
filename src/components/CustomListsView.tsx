@@ -2,28 +2,36 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Calendar,
+  Check,
+  CheckSquare,
   Clock,
   FolderPlus,
+  History,
   MoreVertical,
   Play,
   Plus,
   Search,
-  Trash2
+  Square,
+  Trash2,
+  X
 } from 'lucide-react';
 import { ALL_GENRES, MediaItem, normalizeImdbGenreLabel } from '../data/imdbCatalog';
 import { CustomList, WatchProgressEntry } from '../../server';
+import { WatchHistoryItem } from '../utils/watchHistory';
 import { MediaPoster } from './MediaPoster';
 import { LongPressCard } from './LongPressCard';
 import { UpcomingCalendarPanel } from './UpcomingCalendarPanel';
 
 const CONTINUE_WATCHING_TAB_ID = '__continue_watching__';
+const HISTORY_TAB_ID = '__history__';
 const CALENDAR_TAB_ID = '__calendar__';
 
 interface CustomListsViewProps {
-  initialSection?: 'continue' | 'calendar';
+  initialSection?: 'continue' | 'calendar' | 'history';
   lists: CustomList[];
   catalog: MediaItem[];
   watchProgress: Record<string, WatchProgressEntry>;
+  watchHistory?: WatchHistoryItem[];
   onPlayMedia: (item: MediaItem, season?: number, episode?: number) => void;
   onSelectMediaDetail?: (item: MediaItem) => void;
   onAddMediaToCatalog: (item: MediaItem) => void;
@@ -32,6 +40,8 @@ interface CustomListsViewProps {
   onClearList: (listId: string) => void;
   onToggleItemInList: (listId: string, imdbId: string) => void;
   onRemoveFromContinueWatching: (imdbId: string) => void;
+  onRemoveFromHistory?: (imdbIds: string[]) => void;
+  onClearHistory?: () => void;
   onOpenQuickActions: (item: MediaItem) => void;
   onOpenImdbModal: () => void;
 }
@@ -41,6 +51,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   lists,
   catalog,
   watchProgress,
+  watchHistory = [],
   onPlayMedia,
   onSelectMediaDetail,
   onAddMediaToCatalog,
@@ -49,11 +60,17 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   onClearList,
   onToggleItemInList,
   onRemoveFromContinueWatching,
+  onRemoveFromHistory,
+  onClearHistory,
   onOpenQuickActions,
   onOpenImdbModal
 }) => {
   const [selectedListId, setSelectedListId] = useState<string>(
-    initialSection === 'calendar' ? CALENDAR_TAB_ID : CONTINUE_WATCHING_TAB_ID
+    initialSection === 'calendar'
+      ? CALENDAR_TAB_ID
+      : initialSection === 'history'
+      ? HISTORY_TAB_ID
+      : CONTINUE_WATCHING_TAB_ID
   );
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
   const [genreFilter, setGenreFilter] = useState<string>('Todos');
@@ -64,16 +81,30 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   const [newListName, setNewListName] = useState<string>('');
   const [newListDesc, setNewListDesc] = useState<string>('');
 
+  // History multi-select & inline clear confirmation
+  const [isHistorySelectMode, setIsHistorySelectMode] = useState<boolean>(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+  const [confirmClearHistory, setConfirmClearHistory] = useState<boolean>(false);
+
   useEffect(() => {
     if (initialSection === 'calendar') {
       setSelectedListId(CALENDAR_TAB_ID);
+    } else if (initialSection === 'history') {
+      setSelectedListId(HISTORY_TAB_ID);
     }
   }, [initialSection]);
 
+  useEffect(() => {
+    setIsHistorySelectMode(false);
+    setSelectedHistoryIds([]);
+    setConfirmClearHistory(false);
+  }, [selectedListId]);
+
   const isContinueWatchingActive = selectedListId === CONTINUE_WATCHING_TAB_ID;
+  const isHistoryActive = selectedListId === HISTORY_TAB_ID;
   const isCalendarActive = selectedListId === CALENDAR_TAB_ID;
   const activeList =
-    !isContinueWatchingActive && !isCalendarActive
+    !isContinueWatchingActive && !isHistoryActive && !isCalendarActive
       ? lists.find(l => l.id === selectedListId) || lists[0]
       : undefined;
 
@@ -123,8 +154,45 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
     });
   }, [watchProgress, catalogById]);
 
+  const historyItems: MediaItem[] = useMemo(() => {
+    return (watchHistory || []).map(entry => {
+      const existing = catalogById.get(entry.imdbId);
+      if (existing) return existing;
+      return {
+        imdbId: entry.imdbId,
+        title: entry.title,
+        type: entry.type,
+        year: entry.year || '2024',
+        imdbRating: entry.imdbRating || '8.0',
+        genres: entry.genres && entry.genres.length > 0 ? entry.genres : [entry.type === 'series' ? 'Serie TV' : 'Película'],
+        runtime: entry.type === 'series' ? '50m / ep' : '2h 10m',
+        synopsis: 'Visto o abierto anteriormente en La App.',
+        cast: 'Catálogo IMDb',
+        posterUrl: entry.posterUrl || `https://images.metahub.space/poster/medium/${entry.imdbId}/img`,
+        backdropUrl: `https://images.metahub.space/background/medium/${entry.imdbId}/img`,
+        accentTone: 'amber'
+      };
+    });
+  }, [watchHistory, catalogById]);
+
+  const historyMetaById = useMemo(() => {
+    const map = new Map<string, WatchHistoryItem>();
+    for (const h of watchHistory || []) {
+      map.set(h.imdbId, h);
+    }
+    return map;
+  }, [watchHistory]);
+
+  const toggleHistorySelection = (imdbId: string) => {
+    setSelectedHistoryIds(prev =>
+      prev.includes(imdbId) ? prev.filter(id => id !== imdbId) : [...prev, imdbId]
+    );
+  };
+
   const listItems: MediaItem[] = isContinueWatchingActive
     ? continueWatchingItems
+    : isHistoryActive
+    ? historyItems
     : activeList
     ? getVisibleItemsForList(activeList)
     : [];
@@ -139,7 +207,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
     }
     if (minRatingFilter > 0 && parseFloat(item.imdbRating || '0') < minRatingFilter) return false;
 
-    if (!isContinueWatchingActive) {
+    if (!isContinueWatchingActive && !isHistoryActive) {
       const prog = watchProgress[item.imdbId];
       if (progressFilter === 'in-progress' && (!prog || prog.progressPercent === 0)) return false;
       if (progressFilter === 'unwatched' && prog && prog.progressPercent > 0) return false;
@@ -158,7 +226,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
 
   // Items not yet in activeList so user can quickly add from catalog
   const availableToAdd =
-    !isContinueWatchingActive && activeList
+    !isContinueWatchingActive && !isHistoryActive && activeList
       ? catalog.filter(c => !activeList.itemIds.includes(c.imdbId))
       : [];
 
@@ -267,12 +335,15 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         </form>
       )}
 
-      {/* List Selector Tabs (Including dedicated "Continuar Viendo" category) */}
-      <div className="flex flex-wrap items-center gap-3">
+      {/* List Selector Tabs (Including dedicated "Continuar Viendo" and permanent "Historial") */}
+      <div
+        data-tv-row-group="true"
+        className="flex items-center gap-2.5 overflow-x-auto py-1 px-1 scrollbar-none"
+      >
         <button
           type="button"
           onClick={() => setSelectedListId(CONTINUE_WATCHING_TAB_ID)}
-          className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left transition-colors flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+          className={`min-h-[46px] px-4 py-2 rounded-xl border text-left transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
             isContinueWatchingActive
               ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
               : 'bg-[#11141E] hover:bg-slate-900 text-slate-200 border-slate-800'
@@ -291,8 +362,28 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
 
         <button
           type="button"
+          onClick={() => setSelectedListId(HISTORY_TAB_ID)}
+          className={`min-h-[46px] px-4 py-2 rounded-xl border text-left transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+            isHistoryActive
+              ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+              : 'bg-[#11141E] hover:bg-slate-900 text-slate-200 border-slate-800'
+          }`}
+        >
+          <History className="w-4 h-4 shrink-0" />
+          <span>Historial</span>
+          <span
+            className={`font-mono tabular-nums text-xs ${
+              isHistoryActive ? 'text-slate-900' : 'text-slate-400'
+            }`}
+          >
+            ({historyItems.length})
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSelectedListId(CALENDAR_TAB_ID)}
-          className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left transition-colors flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+          className={`min-h-[46px] px-4 py-2 rounded-xl border text-left transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
             isCalendarActive
               ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
               : 'bg-[#11141E] hover:bg-slate-900 text-slate-200 border-slate-800'
@@ -303,14 +394,15 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         </button>
 
         {lists.map(list => {
-          const isSelected = !isContinueWatchingActive && !isCalendarActive && activeList?.id === list.id;
+          const isSelected =
+            !isContinueWatchingActive && !isHistoryActive && !isCalendarActive && activeList?.id === list.id;
           const visibleCount = getVisibleItemsForList(list).length;
           return (
             <button
               key={list.id}
               type="button"
               onClick={() => setSelectedListId(list.id)}
-              className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-left transition-colors flex items-center gap-3 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+              className={`min-h-[46px] px-4 py-2 rounded-xl border text-left transition-colors flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
                 isSelected
                   ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
                   : 'bg-[#11141E] hover:bg-slate-900 text-slate-200 border-slate-800'
@@ -348,17 +440,95 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
           <div>
             <h3 className="font-display text-lg font-bold text-slate-100">
-              {isContinueWatchingActive ? 'Continuar Viendo' : activeList?.name}
+              {isContinueWatchingActive
+                ? 'Continuar Viendo'
+                : isHistoryActive
+                ? 'Historial'
+                : activeList?.name}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {isContinueWatchingActive
-                ? 'Todos los videos con progreso guardado en tus dispositivos. Mantén presionado cualquiera para moverlo a tus listas o quitarlo.'
+                ? 'Tus videos con progreso guardado en tus dispositivos.'
+                : isHistoryActive
+                ? 'Todo lo que has abierto o visto permanece guardado aquí aunque lo quites de Continuar Viendo o de tus listas.'
                 : activeList?.description}
             </p>
           </div>
 
-          {!isContinueWatchingActive && activeList && (
-            <div className="flex items-center gap-2 shrink-0">
+          {isHistoryActive && historyItems.length > 0 && (
+            <div data-tv-row-group="true" className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsHistorySelectMode(prev => !prev);
+                  setSelectedHistoryIds([]);
+                  setConfirmClearHistory(false);
+                }}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  isHistorySelectMode
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>{isHistorySelectMode ? 'Cancelar selección' : 'Seleccionar títulos'}</span>
+              </button>
+
+              {isHistorySelectMode && selectedHistoryIds.length > 0 && onRemoveFromHistory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRemoveFromHistory(selectedHistoryIds);
+                    setSelectedHistoryIds([]);
+                    setIsHistorySelectMode(false);
+                  }}
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar seleccionados ({selectedHistoryIds.length})</span>
+                </button>
+              )}
+
+              {onClearHistory &&
+                (confirmClearHistory ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearHistory();
+                        setConfirmClearHistory(false);
+                        setIsHistorySelectMode(false);
+                        setSelectedHistoryIds([]);
+                      }}
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Confirmar vaciar historial</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cancelar</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 hover:border-rose-700/60 text-xs text-slate-300 hover:text-rose-200 font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar historial</span>
+                  </button>
+                ))}
+            </div>
+          )}
+
+          {!isContinueWatchingActive && !isHistoryActive && activeList && (
+            <div data-tv-row-group="true" className="flex items-center gap-2 shrink-0">
               {listItems.length > 0 && (
                 <button
                   type="button"
@@ -422,7 +592,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
           </div>
 
           {/* Watch Progress Filter (for custom lists) */}
-          {!isContinueWatchingActive && (
+          {!isContinueWatchingActive && !isHistoryActive && (
             <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl">
               {(
                 [
@@ -473,7 +643,10 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         </div>
 
         {/* Genre Filter Bar */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div
+          data-tv-row-group="true"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none"
+        >
           {ALL_GENRES.map(genre => (
             <button
               key={genre}
@@ -491,62 +664,98 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         </div>
       </div>
 
-      {/* Filtered Cards Grid */}
+      {/* Filtered Cards Grid — NO data-tv-row-group on multi-row grid so Up/Down glides cleanly between every row */}
       {filteredItems.length > 0 ? (
-        <div
-          data-tv-row-section="true"
-          data-tv-row-group="true"
-          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
-        >
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
           {filteredItems.map(item => {
             const prog = watchProgress[item.imdbId];
-            return (
-              <LongPressCard
-                key={item.imdbId}
-                ariaLabel={`${item.title} — mantén presionado para opciones de lista`}
-                onClick={() =>
-                  onSelectMediaDetail
-                    ? onSelectMediaDetail(item)
-                    : onPlayMedia(item, prog?.season, prog?.episode)
-                }
-                onLongPress={() => onOpenQuickActions(item)}
-                className="group bg-[#11141E] border border-slate-800/90 hover:border-amber-400/60 rounded-xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
-              >
-                <div className="relative">
-                  <MediaPoster item={item} aspectClass="aspect-[2/3]" />
-                  <button
-                    type="button"
-                    onClick={e => {
-                      e.stopPropagation();
-                      onOpenQuickActions(item);
-                    }}
-                    title="Agregar o quitar de listas"
-                    aria-label={`Opciones de lista para ${item.title}`}
-                    className="absolute top-2 right-2 z-10 w-8 h-8 rounded-full bg-black/75 hover:bg-black text-slate-100 border border-white/15 flex items-center justify-center backdrop-blur-xs"
-                  >
-                    <MoreVertical className="w-3.5 h-3.5 text-amber-400" />
-                  </button>
-                  {prog && prog.progressPercent > 0 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-slate-900">
-                      <div
-                        className="h-full bg-amber-500"
-                        style={{ width: `${prog.progressPercent}%` }}
-                      />
-                    </div>
-                  )}
-                </div>
+            const histMeta = historyMetaById.get(item.imdbId);
+            const isSelectedInHistory = isHistoryActive && selectedHistoryIds.includes(item.imdbId);
+            const targetSeason = prog?.season ?? histMeta?.season;
+            const targetEpisode = prog?.episode ?? histMeta?.episode;
 
-                <div className="p-2.5 sm:p-3 flex flex-col gap-2 flex-1 justify-between">
-                  <div>
+            return (
+              <div
+                key={item.imdbId}
+                className={`group bg-[#11141E] border rounded-xl overflow-hidden flex flex-col justify-between transition-colors ${
+                  isSelectedInHistory
+                    ? 'border-amber-400 ring-2 ring-amber-400/70'
+                    : 'border-slate-800/90 hover:border-amber-400/60'
+                }`}
+              >
+                {/* Main Poster Tile: Press OK/Center -> Opens Detail Sheet (or toggles multi-select in History) */}
+                <LongPressCard
+                  ariaLabel={
+                    isHistoryActive && isHistorySelectMode
+                      ? `Seleccionar ${item.title} para eliminar del historial`
+                      : `${item.title} — abrir ficha o mantén presionado para opciones`
+                  }
+                  onClick={() => {
+                    if (isHistoryActive && isHistorySelectMode) {
+                      toggleHistorySelection(item.imdbId);
+                      return;
+                    }
+                    if (onSelectMediaDetail) {
+                      onSelectMediaDetail(item);
+                    } else {
+                      onPlayMedia(item, targetSeason, targetEpisode);
+                    }
+                  }}
+                  onLongPress={() => onOpenQuickActions(item)}
+                  className="w-full text-left flex flex-col focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-amber-400"
+                >
+                  <div className="relative">
+                    <MediaPoster item={item} aspectClass="aspect-[2/3]" />
+                    {isHistoryActive && isHistorySelectMode ? (
+                      <div
+                        className={`absolute top-2 left-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center border ${
+                          isSelectedInHistory
+                            ? 'bg-amber-500 border-white text-slate-950'
+                            : 'bg-black/75 border-white/30 text-slate-200'
+                        }`}
+                      >
+                        {isSelectedInHistory ? (
+                          <CheckSquare className="w-4 h-4" />
+                        ) : (
+                          <Square className="w-4 h-4" />
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-tv-skip-focus="true"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onOpenQuickActions(item);
+                        }}
+                        title="Agregar o quitar de listas"
+                        aria-label={`Opciones de lista para ${item.title}`}
+                        className="absolute top-2 right-2 z-10 w-8 h-8 rounded-full bg-black/75 hover:bg-black text-slate-100 border border-white/15 flex items-center justify-center backdrop-blur-xs"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5 text-amber-400" />
+                      </button>
+                    )}
+                    {prog && prog.progressPercent > 0 && (
+                      <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-slate-900 pointer-events-none">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${prog.progressPercent}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-2.5 pt-2.5 pb-1.5">
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono tabular-nums">
                       <span className="text-amber-400 font-semibold">{item.imdbRating}</span>
                       <span aria-hidden="true">·</span>
                       <span>{item.year}</span>
-                      {prog?.type === 'series' && prog.season && prog.episode && (
+                      {targetSeason && targetEpisode && item.type === 'series' && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-slate-200">
-                            T{prog.season}:E{prog.episode}
+                            T{targetSeason}:E{targetEpisode}
                           </span>
                         </>
                       )}
@@ -554,58 +763,55 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                     <h4 className="font-display text-sm font-bold text-slate-100 mt-0.5 line-clamp-1">
                       {item.title}
                     </h4>
-                    {isContinueWatchingActive && prog?.deviceLabel && (
-                      <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
-                        {prog.progressPercent}% completado
-                      </p>
-                    )}
                   </div>
+                </LongPressCard>
 
-                  <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80">
+                {/* Two Clean Compact Action Squares: Direct Play (with %) + Delete */}
+                <div className="px-2.5 pb-2.5 pt-1 flex items-center gap-1.5 border-t border-slate-800/70">
+                  <button
+                    type="button"
+                    onClick={() => onPlayMedia(item, targetSeason, targetEpisode)}
+                    className="flex-1 min-h-[36px] px-2 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{prog && prog.progressPercent > 0 ? `${prog.progressPercent}%` : 'Ver'}</span>
+                  </button>
+
+                  {isContinueWatchingActive ? (
                     <button
                       type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        onPlayMedia(item, prog?.season, prog?.episode);
-                      }}
-                      className="flex-1 min-h-[36px] px-2 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                      onClick={() => onRemoveFromContinueWatching(item.imdbId)}
+                      title="Quitar de Continuar Viendo"
+                      aria-label={`Quitar ${item.title} de Continuar Viendo`}
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                     >
-                      <Play className="w-3 h-3 fill-current" />
-                      <span>{prog ? `${prog.progressPercent}%` : 'Ver'}</span>
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
-
-                    {isContinueWatchingActive ? (
+                  ) : isHistoryActive && onRemoveFromHistory ? (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveFromHistory([item.imdbId])}
+                      title="Eliminar del Historial"
+                      aria-label={`Eliminar ${item.title} del Historial`}
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    activeList && (
                       <button
                         type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          onRemoveFromContinueWatching(item.imdbId);
-                        }}
-                        title="Quitar de Continuar Viendo"
-                        aria-label={`Quitar ${item.title} de Continuar Viendo`}
-                        className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
+                        onClick={() => onToggleItemInList(activeList.id, item.imdbId)}
+                        title="Quitar de esta lista"
+                        aria-label={`Quitar ${item.title} de ${activeList.name}`}
+                        className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    ) : (
-                      activeList && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            onToggleItemInList(activeList.id, item.imdbId);
-                          }}
-                          title="Quitar de esta lista"
-                          aria-label={`Quitar ${item.title} de ${activeList.name}`}
-                          className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )
-                    )}
-                  </div>
+                    )
+                  )}
                 </div>
-              </LongPressCard>
+              </div>
             );
           })}
         </div>
@@ -615,6 +821,8 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
             {listItems.length === 0
               ? isContinueWatchingActive
                 ? 'No tienes videos en «Continuar Viendo»'
+                : isHistoryActive
+                ? 'Tu historial está vacío'
                 : 'Esta lista está vacía'
               : isContinueWatchingActive
               ? 'No tienes videos en «Continuar Viendo» con estos filtros'
@@ -624,6 +832,8 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
             {listItems.length === 0
               ? isContinueWatchingActive
                 ? 'Cuando reproduzcas una película, serie o anime aparecerá aquí automáticamente para retomarla en cualquier dispositivo.'
+                : isHistoryActive
+                ? 'Cada película, serie o anime que abras o reproduzcas se guardará aquí automáticamente aunque lo quites de otras listas.'
                 : 'Mantén presionado cualquier título en Inicio, IMDb o Anime para agregarlo aquí, o usa los accesos rápidos de abajo.'
               : 'Restablece los filtros activos para volver a ver todos los títulos guardados.'}
           </p>
