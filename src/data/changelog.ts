@@ -10,12 +10,25 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.15',
+    versionCode: 16,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Reproductor Fire TV ultrarrápido y estable (corrección de pausas de carga)',
+    isCurrent: true,
+    highlights: [
+      'Eliminado el cuello de botella de escritura en disco (SimpleCache) y el transporte OkHttp HTTP/2 que ralentizaban la carga de los segmentos HLS en Fire TV Stick.',
+      'Restaurado el motor directo nativo de Android (DefaultHttpDataSource) con arranque aún más rápido (1.0 segundo de búfer inicial y recuperación en 2.0 segundos).',
+      'Búfer en RAM optimizado (15s–30s sin búfer trasero pesado) para evitar saturación de memoria y mantener la reproducción fluida y estable en todo momento.',
+      'Limpieza automática en segundo plano de la caché en disco anterior y reintento rápido solo ante cortes reales de Wi-Fi durante la reproducción.',
+    ],
+  },
+  {
     version: '1.0.14',
     versionCode: 15,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Saltar Intro, Créditos con Similares/Saga, Auto-Actualizador interno, ClearLogos y Motor Fire TV Ultra-Fluido',
-    isCurrent: true,
     highlights: [
       'Actualizador automático integrado desde GitHub Releases: a partir de esta versión La App detecta nuevas actualizaciones al iniciar, descarga la APK con barra de progreso y lanza la instalación directa en Fire TV y Android sin volver a usar Downloader.',
       'Botón flotante «⏭ Saltar Intro (OK)» y detección exacta de créditos finales (TheIntroDB para películas/series y AniSkip para anime), tanto en el reproductor nativo de Fire TV como en Android y Web.',

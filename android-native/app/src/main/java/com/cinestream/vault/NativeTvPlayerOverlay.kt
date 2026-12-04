@@ -31,12 +31,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -45,7 +41,6 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -54,14 +49,14 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /**
  * 100% Native Android Hardware SurfaceView Cinema Player (Media3 ExoPlayer) for Amazon Fire TV.
  *
- * Features (v1.0.14):
- * - OkHttp HTTP/2 pooling + 80MB LRU SimpleCache + smart DefaultLoadControl (1.5s fast start, 20-50s buffer, 15s instant back-buffer)
- * - Automatic 2x silent stream retry on transient Wi-Fi drops before falling back to WebView
+ * Features (v1.0.15):
+ * - Direct native DefaultHttpDataSource (zero blocking disk-cache I/O, instant HLS startup)
+ * - Lean Fire TV DefaultLoadControl (1.0s fast start, 15-30s RAM buffer, zero back-buffer bloat)
+ * - Smart single-shot silent retry only on mid-playback Wi-Fi drops (instant fallback on dead links)
  * - High-bitrate initial bandwidth estimate (25 Mbps) so HLS starts on maximum HD quality immediately
  * - Interactive D-pad timeline scrubbing (press UP from controls to move freely anywhere on the bar)
  * - Sleek right-side "Ajustes" panel (Real HLS Quality tracks, Playback Speed, Aspect Ratio / Fill / Zoom,
@@ -138,41 +133,28 @@ class NativeTvPlayerOverlay(
 
         private const val QUALITY_AUTO_MAX = -1
         private const val QUALITY_AUTO_ADAPTIVE = 0
-        private const val MAX_SILENT_RETRIES = 2
+        private const val MAX_SILENT_RETRIES = 1
 
         private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         private val AUDIO_BOOST_MB = intArrayOf(0, 400, 800, 1200)
         private val NIGHT_DIM_ALPHAS = floatArrayOf(0f, 0.20f, 0.40f, 0.60f)
         private val SUBTITLE_SIZE_SP = floatArrayOf(18f, 22f, 28f)
 
-        @Volatile
-        private var sharedCache: SimpleCache? = null
-
-        private val sharedOkHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(18, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .retryOnConnectionFailure(true)
-                .build()
-        }
-
         private val posterExecutor = Executors.newFixedThreadPool(2)
 
-        private fun getOrCreateSimpleCache(appContext: Context): SimpleCache? {
-            sharedCache?.let { return it }
-            return synchronized(this) {
-                sharedCache?.let { return@synchronized it }
+        @Volatile
+        private var legacyCacheCleaned = false
+
+        private fun cleanupLegacyDiskCacheAsync(appContext: Context) {
+            if (legacyCacheCleaned) return
+            legacyCacheCleaned = true
+            posterExecutor.execute {
                 try {
-                    val cacheDir = File(appContext.cacheDir, "exoplayer_hls_cache")
-                    val evictor = LeastRecentlyUsedCacheEvictor(80L * 1024L * 1024L)
-                    val dbProvider = StandaloneDatabaseProvider(appContext)
-                    SimpleCache(cacheDir, evictor, dbProvider).also {
-                        sharedCache = it
+                    val legacyDir = File(appContext.cacheDir, "exoplayer_hls_cache")
+                    if (legacyDir.exists()) {
+                        legacyDir.deleteRecursively()
                     }
                 } catch (_: Throwable) {
-                    null
                 }
             }
         }
@@ -1032,17 +1014,23 @@ class NativeTvPlayerOverlay(
         if (params.origin.isNotBlank()) headers["Origin"] = params.origin
         if (params.cookie.isNotBlank()) headers["Cookie"] = params.cookie
 
-        // OkHttp HTTP/2 pooled DataSource (fast TLS handshakes & resilient Fire Stick Wi-Fi handling)
-        val httpFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
+        // Reclaim any legacy v1.0.14 disk cache directory asynchronously without blocking playback
+        cleanupLegacyDiskCacheAsync(context.applicationContext)
+
+        // Direct native Android HttpURLConnection DataSource (proven fastest & most stable on Fire TV HLS CDNs)
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(
                 params.userAgent.ifBlank {
                     "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
                 }
             )
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
             .setDefaultRequestProperties(headers)
 
         // Stamp IP-bound ?token= / ?cast_token= onto static /pl/ sub-playlists and segments
-        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+        val dataSourceFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
             val reqUri = dataSpec.uri
             val reqOrigin = "${reqUri.scheme}://${reqUri.authority}"
             if (
@@ -1060,21 +1048,11 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // Local 80MB LRU SimpleCache for ultra-responsive seeking & Wi-Fi micro-drop protection
-        val cache = getOrCreateSimpleCache(context.applicationContext)
-        val dataSourceFactory = if (cache != null) {
-            CacheDataSource.Factory()
-                .setCache(cache)
-                .setUpstreamDataSourceFactory(resolvingFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        } else {
-            resolvingFactory
-        }
-
-        // Smart LoadControl: fast 1.5s start, deep 20-50s anti-stutter buffer, 15s instant RAM back-buffer
+        // Lean Fire TV LoadControl: instant 1.0s startup, 15-30s smooth RAM buffer, zero back-buffer bloat
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 50_000, 1_500, 3_000)
-            .setBackBuffer(15_000, true)
+            .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
+            .setBackBuffer(0, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         // Start immediately at top HD bitrate (25 Mbps initial estimate)
@@ -1193,15 +1171,19 @@ class NativeTvPlayerOverlay(
                 val isTransientNetwork =
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
 
                 val retryParams = lastStreamParams
-                if (isTransientNetwork && silentRetryCount < MAX_SILENT_RETRIES && retryParams != null && isActiveSession) {
+                if (
+                    hasRenderedFirstFrame &&
+                    isTransientNetwork &&
+                    silentRetryCount < MAX_SILENT_RETRIES &&
+                    retryParams != null &&
+                    isActiveSession
+                ) {
                     silentRetryCount++
                     val resumeSec = (lastKnownPositionMs / 1000L).toInt().coerceAtLeast(0)
-                    loadingLabel.text = "Reconectando señal ($silentRetryCount/$MAX_SILENT_RETRIES)..."
+                    loadingLabel.text = "Reconectando señal..."
                     loadingOverlay.visibility = View.VISIBLE
                     releasePlayerOnly()
                     cancelPendingRetry()
@@ -1211,7 +1193,7 @@ class NativeTvPlayerOverlay(
                         }
                     }
                     pendingRetryRunnable = r
-                    mainHandler.postDelayed(r, 1200L * silentRetryCount)
+                    mainHandler.postDelayed(r, 700L)
                     return
                 }
 
