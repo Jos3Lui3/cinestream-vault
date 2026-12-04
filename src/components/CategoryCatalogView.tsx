@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { ArrowLeft, Loader2, Plus, Search, X } from 'lucide-react';
 import {
   MediaItem,
@@ -6,6 +7,7 @@ import {
   StreamingPlatformId
 } from '../data/imdbCatalog';
 import { isItemAllowedInKidsMode } from '../utils/profiles';
+import { readFastCache, writeFastCache } from '../utils/localCache';
 import { CatalogFeedCategory } from './PaginatedSwimlaneRow';
 import { LongPressCard } from './LongPressCard';
 import { MediaPoster } from './MediaPoster';
@@ -73,6 +75,22 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
     setTypeFilter('all');
 
     const loadInitial = async () => {
+      const cacheKey = `cat_feed_v1:${category}:${platform}`;
+      const cached = await readFastCache<{
+        items: MediaItem[];
+        nextOffset: number;
+        hasMore: boolean;
+      }>(cacheKey);
+      if (seq !== requestSeqRef.current) return;
+      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+        setItems(cached.items);
+        setNextOffset(cached.nextOffset);
+        setHasMore(cached.hasMore);
+        setIsInitialLoading(false);
+        loadingRef.current = false;
+        return;
+      }
+
       try {
         const params = new URLSearchParams({
           category,
@@ -91,9 +109,17 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
           };
           const liveItems = Array.isArray(data.items) ? data.items : [];
           if (liveItems.length > 0) {
+            const resolvedOffset =
+              typeof data.nextOffset === 'number' ? data.nextOffset : liveItems.length;
+            const resolvedMore = Boolean(data.hasMore);
             setItems(liveItems);
-            setNextOffset(typeof data.nextOffset === 'number' ? data.nextOffset : liveItems.length);
-            setHasMore(Boolean(data.hasMore));
+            setNextOffset(resolvedOffset);
+            setHasMore(resolvedMore);
+            void writeFastCache(
+              cacheKey,
+              { items: liveItems, nextOffset: resolvedOffset, hasMore: resolvedMore },
+              12 * 60 * 1000
+            );
             setIsInitialLoading(false);
             loadingRef.current = false;
             return;
@@ -189,6 +215,47 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
       return true;
     });
   }, [isKidsMode, items, searchQuery, typeFilter]);
+
+  // Responsive column count for TanStack Virtual row virtualization (preserves RAM on Fire TV Stick)
+  const gridHostRef = useRef<HTMLDivElement | null>(null);
+  const [columnCount, setColumnCount] = useState<number>(() => {
+    if (typeof window === 'undefined') return 5;
+    const w = window.innerWidth;
+    if (w >= 1280) return 6;
+    if (w >= 1024) return 5;
+    if (w >= 768) return 4;
+    if (w >= 640) return 3;
+    return 2;
+  });
+
+  useEffect(() => {
+    const updateCols = () => {
+      const w = window.innerWidth;
+      if (w >= 1280) setColumnCount(6);
+      else if (w >= 1024) setColumnCount(5);
+      else if (w >= 768) setColumnCount(4);
+      else if (w >= 640) setColumnCount(3);
+      else setColumnCount(2);
+    };
+    window.addEventListener('resize', updateCols);
+    return () => window.removeEventListener('resize', updateCols);
+  }, []);
+
+  const virtualRows = useMemo(() => {
+    const rows: MediaItem[][] = [];
+    for (let i = 0; i < visibleItems.length; i += columnCount) {
+      rows.push(visibleItems.slice(i, i + columnCount));
+    }
+    return rows;
+  }, [visibleItems, columnCount]);
+
+  const shouldVirtualize = visibleItems.length > 36;
+  const rowVirtualizer = useWindowVirtualizer({
+    count: shouldVirtualize ? virtualRows.length : 0,
+    estimateSize: () => 318,
+    overscan: 4,
+    scrollMargin: gridHostRef.current?.offsetTop ?? 0
+  });
 
   return (
     <div className="flex flex-col gap-6">
@@ -318,34 +385,97 @@ export const CategoryCatalogView: React.FC<CategoryCatalogViewProps> = ({
         </div>
       ) : visibleItems.length > 0 ? (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-            {visibleItems.map(item => (
-              <LongPressCard
-                key={`cat-grid-${category}-${platform}-${item.imdbId}`}
-                ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
-                tvImdbId={item.imdbId}
-                onClick={() => onSelectMedia(item)}
-                onLongPress={() => onOpenQuickActions(item)}
-                className="group text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+          <div ref={gridHostRef}>
+            {shouldVirtualize ? (
+              <div
+                style={{
+                  height: `${rowVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative'
+                }}
               >
-                <div className="w-full rounded-2xl overflow-hidden border border-white/10 group-hover:border-amber-400/70 shadow-lg transition-all">
-                  <MediaPoster
-                    item={item}
-                    aspectClass="aspect-[2/3]"
-                    showTvBadge={item.type === 'series'}
-                    hideBottomScrim
-                  />
-                </div>
-                <p className="font-sans text-xs sm:text-sm font-medium text-slate-100 truncate w-full mt-2 group-hover:text-amber-300 transition-colors">
-                  {item.title}
-                </p>
-                <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums mt-0.5">
-                  <span>{item.year.slice(0, 4)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
-                </div>
-              </LongPressCard>
-            ))}
+                {rowVirtualizer.getVirtualItems().map(virtualRow => {
+                  const rowItems = virtualRows[virtualRow.index] || [];
+                  return (
+                    <div
+                      key={`vrow-${virtualRow.index}`}
+                      data-index={virtualRow.index}
+                      ref={rowVirtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${
+                          virtualRow.start - rowVirtualizer.options.scrollMargin
+                        }px)`
+                      }}
+                      className="pb-5"
+                    >
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                        {rowItems.map(item => (
+                          <LongPressCard
+                            key={`cat-grid-${category}-${platform}-${item.imdbId}`}
+                            ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
+                            tvImdbId={item.imdbId}
+                            onClick={() => onSelectMedia(item)}
+                            onLongPress={() => onOpenQuickActions(item)}
+                            className="group text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                          >
+                            <div className="w-full rounded-2xl overflow-hidden border border-white/10 group-hover:border-amber-400/70 shadow-lg transition-all">
+                              <MediaPoster
+                                item={item}
+                                aspectClass="aspect-[2/3]"
+                                showTvBadge={item.type === 'series'}
+                                hideBottomScrim
+                              />
+                            </div>
+                            <p className="font-sans text-xs sm:text-sm font-medium text-slate-100 truncate w-full mt-2 group-hover:text-amber-300 transition-colors">
+                              {item.title}
+                            </p>
+                            <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums mt-0.5">
+                              <span>{item.year.slice(0, 4)}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
+                            </div>
+                          </LongPressCard>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                {visibleItems.map(item => (
+                  <LongPressCard
+                    key={`cat-grid-${category}-${platform}-${item.imdbId}`}
+                    ariaLabel={`${item.title} — mantén presionado para agregar o quitar de listas`}
+                    tvImdbId={item.imdbId}
+                    onClick={() => onSelectMedia(item)}
+                    onLongPress={() => onOpenQuickActions(item)}
+                    className="group text-center flex flex-col rounded-2xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                  >
+                    <div className="w-full rounded-2xl overflow-hidden border border-white/10 group-hover:border-amber-400/70 shadow-lg transition-all">
+                      <MediaPoster
+                        item={item}
+                        aspectClass="aspect-[2/3]"
+                        showTvBadge={item.type === 'series'}
+                        hideBottomScrim
+                      />
+                    </div>
+                    <p className="font-sans text-xs sm:text-sm font-medium text-slate-100 truncate w-full mt-2 group-hover:text-amber-300 transition-colors">
+                      {item.title}
+                    </p>
+                    <div className="flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums mt-0.5">
+                      <span>{item.year.slice(0, 4)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
+                    </div>
+                  </LongPressCard>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Progressive Load More Button (avoids saturating TV memory with images) */}

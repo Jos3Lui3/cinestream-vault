@@ -7,6 +7,10 @@ val appUrlProp = System.getenv("CINESTREAM_APP_URL")?.takeIf { it.isNotBlank() }
     ?: (project.findProperty("CINESTREAM_APP_URL") as String?)?.takeIf { it.isNotBlank() }
     ?: "https://ais-pre-3coe5ggx5anz2xueyjl6mt-468797739242.us-east5.run.app"
 
+val githubRepoProp = System.getenv("CINESTREAM_GITHUB_REPO")?.takeIf { it.isNotBlank() }
+    ?: (project.findProperty("CINESTREAM_GITHUB_REPO") as String?)?.takeIf { it.isNotBlank() }
+    ?: ""
+
 val signingKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val signingStorePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
 val signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() }
@@ -25,10 +29,11 @@ android {
         applicationId = "com.cinestream.vault"
         minSdk = 22 // Compatible con Android 5.1+ y todos los Amazon Fire TV Stick (Lite, HD, 4K, 4K Max)
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.0.13"
+        versionCode = 15
+        versionName = "1.0.14"
 
         buildConfigField("String", "APP_BASE_URL", "\"${appUrlProp.trim().trimEnd('/')}\"")
+        buildConfigField("String", "GITHUB_REPO", "\"${githubRepoProp.trim()}\"")
     }
 
     signingConfigs {
@@ -84,5 +89,7 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    implementation("androidx.media3:media3-database:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
 }

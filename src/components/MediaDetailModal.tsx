@@ -30,6 +30,7 @@ import {
 import { MovieSaga } from '../data/movieSagas';
 import { CustomList, WatchProgressEntry } from '../../server';
 import { MediaPoster } from './MediaPoster';
+import { ClearLogoTitle } from './ClearLogoTitle';
 import { SimilarTitlesSection } from './SimilarTitlesSection';
 import { UI_STRINGS, UiLanguage } from '../utils/i18n';
 
@@ -602,9 +603,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 </span>
               </div>
 
-              <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight leading-tight">
-                {hydratedItem.title}
-              </h1>
+              <ClearLogoTitle
+                imdbId={hydratedItem.imdbId}
+                title={hydratedItem.title}
+                as="h1"
+                align="left"
+                logoClassName="max-h-16 sm:max-h-24 max-w-[260px] sm:max-w-[380px]"
+                className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight leading-tight"
+              />
 
               <p className="text-xs sm:text-sm text-slate-300 font-medium">
                 {hydratedItem.genres.join(' • ')}

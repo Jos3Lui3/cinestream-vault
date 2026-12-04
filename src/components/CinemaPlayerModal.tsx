@@ -31,15 +31,17 @@ import {
   formatSecondsToTimestamp,
   MediaItem
 } from '../data/imdbCatalog';
-import { MovieSaga } from '../data/movieSagas';
+import { MovieSaga, sagaEntryToMediaItem } from '../data/movieSagas';
 import {
   parseSrtOrVtt,
   serializeCuesToSrt,
   SubtitleCue,
   SubtitleTrack
 } from '../utils/subtitleParser';
+import { readFastCache, writeFastCache } from '../utils/localCache';
 import { AdShieldMode, DomainMirror, WatchProgressEntry } from '../../server';
 import { SimilarTitlesSection } from './SimilarTitlesSection';
+import { MediaPoster } from './MediaPoster';
 
 interface CinemaPlayerModalProps {
   item: MediaItem;
@@ -923,12 +925,230 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     }
   }, [isTvMode, item.type, season, episode, liveSeasonsMap]);
 
-  // Bridge Native Fire TV ExoPlayer events (started, progress, next server, select episode, closed, fallback) & VTT subtitles
+  // Fetch Skip Intro / Exact Credits markers (TheIntroDB + AniSkip) & End-Credits Similar Movies (Saga-next first)
+  const [skipMarkers, setSkipMarkers] = useState<{
+    intro: { startSec: number; endSec: number } | null;
+    creditsStartSec: number | null;
+  }>({ intro: null, creditsStartSec: null });
+  const [introDismissedForKey, setIntroDismissedForKey] = useState<string>('');
+  const [endCreditsDismissed, setEndCreditsDismissed] = useState<boolean>(false);
+  const [endCreditsMovies, setEndCreditsMovies] = useState<
+    Array<{ media: MediaItem; badge?: string }>
+  >([]);
+  const endCreditsMediaMapRef = useRef<Map<string, MediaItem>>(new Map());
+
+  const currentPlaybackKey = `${item.imdbId}|${season}|${episode}`;
+
+  useEffect(() => {
+    setEndCreditsDismissed(false);
+    let cancelled = false;
+
+    const loadSkipSegments = async () => {
+      const isAnimeTitle = item.genres.some(g =>
+        /anime|animaci|animation/i.test(g)
+      );
+      const cacheKey = `skip_v1:${item.imdbId}:${item.type}:${season}:${episode}`;
+      const cached = await readFastCache<{
+        intro: { startSec: number; endSec: number } | null;
+        creditsStartSec: number | null;
+      }>(cacheKey);
+
+      if (!cancelled && cached) {
+        setSkipMarkers(cached);
+        if (isTvMode) {
+          window.CineStreamNative?.setTvSkipSegments?.(
+            cached.intro?.startSec ?? -1,
+            cached.intro?.endSec ?? -1,
+            cached.creditsStartSec ?? -1
+          );
+        }
+        return;
+      }
+
+      try {
+        const qs = new URLSearchParams({
+          imdbId: item.imdbId,
+          type: item.type,
+          season: String(season),
+          episode: String(episode),
+          title: item.title,
+          isAnime: isAnimeTitle ? 'true' : 'false'
+        });
+        const res = await fetch(`/api/media/skip-segments?${qs.toString()}`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          intro?: { startSec: number; endSec: number } | null;
+          creditsStartSec?: number | null;
+        };
+        if (cancelled) return;
+        const parsed = {
+          intro: data.intro || null,
+          creditsStartSec: typeof data.creditsStartSec === 'number' ? data.creditsStartSec : null
+        };
+        setSkipMarkers(parsed);
+        void writeFastCache(cacheKey, parsed, 6 * 60 * 60 * 1000);
+        if (isTvMode) {
+          window.CineStreamNative?.setTvSkipSegments?.(
+            parsed.intro?.startSec ?? -1,
+            parsed.intro?.endSec ?? -1,
+            parsed.creditsStartSec ?? -1
+          );
+        }
+      } catch {
+        // Non-blocking
+      }
+    };
+
+    if (isTvMode) {
+      window.CineStreamNative?.setTvSkipSegments?.(-1, -1, -1);
+    }
+    void loadSkipSegments();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isTvMode, item.imdbId, item.type, item.title, item.genres, season, episode]);
+
+  // Precompute End-Credits Recommendations for Movies (prioritizing exact next entry in a Saga, then live IMDb similars)
+  useEffect(() => {
+    if (item.type !== 'movie') {
+      setEndCreditsMovies([]);
+      endCreditsMediaMapRef.current.clear();
+      if (isTvMode) {
+        window.CineStreamNative?.setTvEndCreditsSimilars?.('[]');
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const targetId = item.imdbId.toLowerCase();
+    const seeded: Array<{ media: MediaItem; badge?: string }> = [];
+    const seen = new Set<string>([targetId]);
+
+    // 1. Check if movie belongs to any Saga -> put exact NEXT entry first!
+    for (const saga of sagas || []) {
+      const flat = saga.subLevels.flatMap(lvl => lvl.entries);
+      const currentIdx = flat.findIndex(e => e.imdbId.toLowerCase() === targetId);
+      if (currentIdx >= 0) {
+        if (currentIdx + 1 < flat.length) {
+          const nextEntry = flat[currentIdx + 1];
+          const nextId = nextEntry.imdbId.toLowerCase();
+          if (!seen.has(nextId)) {
+            seen.add(nextId);
+            seeded.push({
+              media: sagaEntryToMediaItem(saga, nextEntry),
+              badge: 'Siguiente en la saga'
+            });
+          }
+        }
+        for (let i = currentIdx + 2; i < flat.length && seeded.length < 3; i++) {
+          const entry = flat[i];
+          const eid = entry.imdbId.toLowerCase();
+          if (!seen.has(eid)) {
+            seen.add(eid);
+            seeded.push({
+              media: sagaEntryToMediaItem(saga, entry),
+              badge: saga.title
+            });
+          }
+        }
+        break;
+      }
+    }
+
+    const publishEndCreditsList = (list: Array<{ media: MediaItem; badge?: string }>) => {
+      const top = list.slice(0, 6);
+      setEndCreditsMovies(top);
+      const map = new Map<string, MediaItem>();
+      top.forEach(entry => map.set(entry.media.imdbId.toLowerCase(), entry.media));
+      endCreditsMediaMapRef.current = map;
+
+      if (isTvMode) {
+        try {
+          const nativePayload = top.map(({ media, badge }) => ({
+            imdbId: media.imdbId,
+            title: media.title,
+            year: (media.year || '').slice(0, 4),
+            rating: media.imdbRating || '',
+            posterUrl:
+              media.posterUrl ||
+              (/^tt\d{6,10}$/i.test(media.imdbId)
+                ? `https://images.metahub.space/poster/medium/${media.imdbId}/img`
+                : ''),
+            badge: badge || ''
+          }));
+          window.CineStreamNative?.setTvEndCreditsSimilars?.(JSON.stringify(nativePayload));
+        } catch {
+          // Ignore serialization failure
+        }
+      }
+    };
+
+    // Publish saga matches immediately, then enrich with live IMDb similars
+    if (seeded.length > 0) {
+      publishEndCreditsList(seeded);
+    }
+
+    const loadLiveSimilars = async () => {
+      try {
+        const params = new URLSearchParams({
+          imdbId: item.imdbId,
+          type: 'movie',
+          genres: item.genres.join(','),
+          year: item.year.slice(0, 4),
+          offset: '0',
+          limit: '10'
+        });
+        const res = await fetch(`/api/catalog/similar?${params.toString()}`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { items?: MediaItem[] };
+        if (cancelled) return;
+        const merged = [...seeded];
+        const liveItems = Array.isArray(data.items) ? data.items : [];
+        if (liveItems.length > 0 && onRegisterCatalogItems) {
+          onRegisterCatalogItems(liveItems);
+        }
+        for (const cand of liveItems) {
+          const cid = cand.imdbId.toLowerCase();
+          if (!seen.has(cid)) {
+            seen.add(cid);
+            merged.push({ media: cand });
+          }
+          if (merged.length >= 6) break;
+        }
+        // Local catalog fallback if API returned few items
+        if (merged.length < 4 && catalog && catalog.length > 0) {
+          const curGenres = new Set(item.genres.map(g => g.toLowerCase()));
+          for (const cand of catalog) {
+            if (cand.type !== 'movie') continue;
+            const cid = cand.imdbId.toLowerCase();
+            if (seen.has(cid)) continue;
+            if (cand.genres.some(g => curGenres.has(g.toLowerCase()))) {
+              seen.add(cid);
+              merged.push({ media: cand });
+            }
+            if (merged.length >= 6) break;
+          }
+        }
+        publishEndCreditsList(merged);
+      } catch {
+        // Keep seeded list
+      }
+    };
+
+    void loadLiveSimilars();
+    return () => {
+      cancelled = true;
+    };
+  }, [isTvMode, item.imdbId, item.type, item.genres, item.year, sagas, catalog, onRegisterCatalogItems]);
+
+  // Bridge Native Fire TV ExoPlayer events (started, progress, next server, select episode, play similar, closed, fallback) & VTT subtitles
   const nativeBridgeCallbacksRef = useRef({
     onStarted: () => {},
     onProgress: (_cur: number, _dur: number, _playing: boolean) => {},
     onNextServer: () => {},
     onSelectEpisode: (_nextSeason: number, _nextEpisode: number) => {},
+    onPlaySimilar: (_imdbId: string) => {},
     onClosed: (_cur: number, _dur: number) => {},
     onFallback: () => {}
   });
@@ -966,6 +1186,20 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       setIframeKey(prev => prev + 1);
       persistCurrentProgress(0, safeS, safeE, durationSeconds);
     },
+    onPlaySimilar: (imdbId: string) => {
+      const key = imdbId.trim().toLowerCase();
+      const target =
+        endCreditsMediaMapRef.current.get(key) ||
+        (catalog || []).find(m => m.imdbId.toLowerCase() === key);
+      if (target) {
+        persistCurrentProgress();
+        if (onPlaySimilarMedia) {
+          onPlaySimilarMedia(target);
+        } else if (onSelectSimilarMedia) {
+          onSelectSimilarMedia(target);
+        }
+      }
+    },
     onClosed: (cur: number, dur: number) => {
       if (cur >= 5) {
         persistCurrentProgress(cur, season, episode, dur > 60 ? dur : durationSeconds);
@@ -1001,6 +1235,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         Number(detail.episode || 1)
       );
     };
+    const onNativePlaySimilar = (e: Event) => {
+      const detail = (e as CustomEvent<{ imdbId?: string }>).detail;
+      if (!detail?.imdbId) return;
+      nativeBridgeCallbacksRef.current.onPlaySimilar(String(detail.imdbId));
+    };
     const onNativeClosed = (e: Event) => {
       const detail = (e as CustomEvent<{ currentTime?: number; duration?: number }>).detail;
       nativeBridgeCallbacksRef.current.onClosed(
@@ -1020,6 +1259,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     window.addEventListener('cinestream:native-player-progress', onNativeProgress);
     window.addEventListener('cinestream:native-player-next-server', onNativeNextServer);
     window.addEventListener('cinestream:native-player-select-episode', onNativeSelectEpisode);
+    window.addEventListener('cinestream:native-player-play-similar', onNativePlaySimilar);
     window.addEventListener('cinestream:native-player-closed', onNativeClosed);
     window.addEventListener('cinestream:native-player-fallback', onNativeFallback);
     window.addEventListener('message', onVttMessage);
@@ -1028,6 +1268,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       window.removeEventListener('cinestream:native-player-progress', onNativeProgress);
       window.removeEventListener('cinestream:native-player-next-server', onNativeNextServer);
       window.removeEventListener('cinestream:native-player-select-episode', onNativeSelectEpisode);
+      window.removeEventListener('cinestream:native-player-play-similar', onNativePlaySimilar);
       window.removeEventListener('cinestream:native-player-closed', onNativeClosed);
       window.removeEventListener('cinestream:native-player-fallback', onNativeFallback);
       window.removeEventListener('message', onVttMessage);
@@ -1710,6 +1951,116 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             ) : null}
           </div>
         </div>
+
+        {/* Web / Android Mobile Quick Skip Intro Banner (TheIntroDB / AniSkip) */}
+        {!isTvMode &&
+          skipMarkers.intro &&
+          introDismissedForKey !== currentPlaybackKey &&
+          elapsedSeconds >= skipMarkers.intro.startSec &&
+          elapsedSeconds < skipMarkers.intro.endSec - 2 && (
+            <div className="bg-amber-500/15 border border-amber-500/45 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-300">Intro detectada</p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  Salta directo al minuto {formatSecondsToTimestamp(skipMarkers.intro.endSec)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = skipMarkers.intro?.endSec ?? elapsedSeconds;
+                    setElapsedSeconds(target);
+                    setSubClockSeconds(target);
+                    sendVidSrcCommand(`seek${Math.floor(target)}`);
+                    persistCurrentProgress(target);
+                    setIntroDismissedForKey(currentPlaybackKey);
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>Saltar Intro</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIntroDismissedForKey(currentPlaybackKey)}
+                  aria-label="Ocultar aviso de intro"
+                  className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Web / Android Mobile End-Credits "A continuación · Siguiente en la saga / Similares" Strip */}
+        {!isTvMode &&
+          item.type === 'movie' &&
+          !endCreditsDismissed &&
+          endCreditsMovies.length > 0 &&
+          durationSeconds >= 300 &&
+          ((skipMarkers.creditsStartSec !== null &&
+            elapsedSeconds >= skipMarkers.creditsStartSec) ||
+            elapsedSeconds >= durationSeconds - 90 ||
+            elapsedSeconds / durationSeconds >= 0.92) && (
+            <div className="bg-[#111420] border border-amber-500/45 rounded-2xl p-4 flex flex-col gap-3 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                    Créditos finales · A continuación
+                  </p>
+                  <h3 className="font-display text-sm sm:text-base font-bold text-white">
+                    Continúa viendo sin buscar
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEndCreditsDismissed(true)}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-300 hover:text-white flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Ocultar</span>
+                </button>
+              </div>
+              <div className="flex items-stretch gap-3 overflow-x-auto pb-1 scrollbar-none">
+                {endCreditsMovies.map(({ media, badge }) => (
+                  <button
+                    key={`end-credit-${media.imdbId}`}
+                    type="button"
+                    onClick={() => {
+                      persistCurrentProgress();
+                      if (onPlaySimilarMedia) {
+                        onPlaySimilarMedia(media);
+                      } else if (onSelectSimilarMedia) {
+                        onSelectSimilarMedia(media);
+                      }
+                    }}
+                    className="w-[138px] sm:w-[152px] shrink-0 text-left bg-slate-950/90 hover:bg-slate-900 border border-slate-800 hover:border-amber-400/70 rounded-xl overflow-hidden flex flex-col transition-all group"
+                  >
+                    <div className="relative w-full">
+                      <MediaPoster item={media} aspectClass="aspect-[2/3]" hideBottomScrim />
+                      {badge && (
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-extrabold uppercase tracking-wide shadow">
+                          {badge}
+                        </span>
+                      )}
+                      <span className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg">
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                    <div className="p-2">
+                      <p className="text-xs font-bold text-white truncate group-hover:text-amber-300">
+                        {media.title}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {media.year.slice(0, 4)} · ★ {media.imdbRating}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
         {/* Series Season & Episode Selector Grid — Right below Mando Directo */}
         {item.type === 'series' &&

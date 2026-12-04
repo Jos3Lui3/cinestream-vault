@@ -34,101 +34,115 @@ export const VERIFIED_POSTER_OVERRIDES: Record<string, string> = {
     'https://m.media-amazon.com/images/M/MV5BYjdlNGJlYjQtMDU2Mi00ZjA1LWEwYzgtYzlmNDM5MmE1ZGUwXkEyXkFqcGc@._V1_UX600_.jpg'
 };
 
-export const MediaPoster: React.FC<MediaPosterProps> = ({
-  item,
-  className = '',
-  aspectClass = 'aspect-[2/3]',
-  showTvBadge = false,
-  hideBottomScrim = false
-}) => {
-  const [imgError, setImgError] = useState(false);
+export const MediaPoster: React.FC<MediaPosterProps> = React.memo(
+  ({
+    item,
+    className = '',
+    aspectClass = 'aspect-[2/3]',
+    showTvBadge = false,
+    hideBottomScrim = false
+  }) => {
+    const [imgError, setImgError] = useState(false);
 
-  const normalizedId = (item.imdbId || '').trim().toLowerCase();
-  const verifiedOverride = VERIFIED_POSTER_OVERRIDES[normalizedId];
+    const normalizedId = (item.imdbId || '').trim().toLowerCase();
+    const verifiedOverride = VERIFIED_POSTER_OVERRIDES[normalizedId];
 
-  // Automatic official IMDb poster URL resolution via Cinemeta Metahub if posterUrl is empty
-  const resolvedPosterUrl =
-    verifiedOverride ||
-    item.posterUrl ||
-    (/^tt\d{6,10}$/i.test(item.imdbId)
-      ? `https://images.metahub.space/poster/medium/${item.imdbId}/img`
-      : '');
+    // Automatic official IMDb poster URL resolution via Cinemeta Metahub if posterUrl is empty
+    const resolvedPosterUrl =
+      verifiedOverride ||
+      item.posterUrl ||
+      (/^tt\d{6,10}$/i.test(item.imdbId)
+        ? `https://images.metahub.space/poster/medium/${item.imdbId}/img`
+        : '');
 
-  const showImage = Boolean(resolvedPosterUrl) && !imgError;
-  const gradient = TONE_GRADIENTS[item.accentTone || 'amber'];
-  const strokeColor = TONE_ACCENT_STROKE[item.accentTone || 'amber'];
+    const showImage = Boolean(resolvedPosterUrl) && !imgError;
+    const gradient = TONE_GRADIENTS[item.accentTone || 'amber'];
+    const strokeColor = TONE_ACCENT_STROKE[item.accentTone || 'amber'];
 
-  return (
-    <div
-      className={`relative overflow-hidden bg-[#12151F] select-none ${aspectClass} ${className}`}
-    >
-      {showImage ? (
-        <img
-          src={resolvedPosterUrl}
-          alt={`Póster de ${item.title}`}
-          referrerPolicy="no-referrer"
-          onError={() => setImgError(true)}
-          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
-        />
-      ) : (
-        <div
-          className={`w-full h-full bg-gradient-to-br ${gradient} p-4 flex flex-col justify-between relative`}
-        >
-          <svg
-            className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
-            viewBox="0 0 240 320"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
+    return (
+      <div
+        className={`relative overflow-hidden bg-[#12151F] select-none ${aspectClass} ${className}`}
+      >
+        {showImage ? (
+          <img
+            src={resolvedPosterUrl}
+            alt={`Póster de ${item.title}`}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+          />
+        ) : (
+          <div
+            className={`w-full h-full bg-gradient-to-br ${gradient} p-4 flex flex-col justify-between relative`}
           >
-            <circle
-              cx="190"
-              cy="60"
-              r="85"
-              stroke={strokeColor}
-              strokeWidth="1"
-              strokeDasharray="4 6"
-            />
-            <circle cx="190" cy="60" r="45" stroke={strokeColor} strokeWidth="0.75" />
-            <line x1="0" y1="230" x2="240" y2="140" stroke={strokeColor} strokeWidth="0.75" />
-            <line x1="24" y1="0" x2="24" y2="320" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
-          </svg>
+            <svg
+              className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
+              viewBox="0 0 240 320"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <circle
+                cx="190"
+                cy="60"
+                r="85"
+                stroke={strokeColor}
+                strokeWidth="1"
+                strokeDasharray="4 6"
+              />
+              <circle cx="190" cy="60" r="45" stroke={strokeColor} strokeWidth="0.75" />
+              <line x1="0" y1="230" x2="240" y2="140" stroke={strokeColor} strokeWidth="0.75" />
+              <line x1="24" y1="0" x2="24" y2="320" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+            </svg>
 
-          <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-            <span>{item.imdbId}</span>
-            <span>{item.year}</span>
-          </div>
-
-          <div className="relative z-10 my-auto py-2">
-            <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-2 text-amber-400">
-              {item.type === 'series' ? (
-                <Tv className="w-4 h-4" />
-              ) : (
-                <Film className="w-4 h-4" />
-              )}
+            <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+              <span>{item.imdbId}</span>
+              <span>{item.year}</span>
             </div>
-            <p className="font-display text-base font-bold text-slate-100 leading-snug line-clamp-3">
-              {item.title}
-            </p>
+
+            <div className="relative z-10 my-auto py-2">
+              <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center mb-2 text-amber-400">
+                {item.type === 'series' ? (
+                  <Tv className="w-4 h-4" />
+                ) : (
+                  <Film className="w-4 h-4" />
+                )}
+              </div>
+              <p className="font-display text-base font-bold text-slate-100 leading-snug line-clamp-3">
+                {item.title}
+              </p>
+            </div>
+
+            <div className="relative z-10 flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums">
+              <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{item.genres[0] || 'Cine'}</span>
+            </div>
           </div>
+        )}
 
-          <div className="relative z-10 flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums">
-            <span className="text-amber-400 font-semibold">★ {item.imdbRating}</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">{item.genres[0] || 'Cine'}</span>
+        {/* Subtle TV circle indicator in top-right corner like Flix Vision screenshots */}
+        {showTvBadge && item.type === 'series' && (
+          <div className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-indigo-950/85 border border-indigo-400/30 backdrop-blur-sm flex items-center justify-center text-[11px] font-bold text-white shadow-md">
+            tv
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Subtle TV circle indicator in top-right corner like Flix Vision screenshots */}
-      {showTvBadge && item.type === 'series' && (
-        <div className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-indigo-950/85 border border-indigo-400/30 backdrop-blur-sm flex items-center justify-center text-[11px] font-bold text-white shadow-md">
-          tv
-        </div>
-      )}
+        {!hideBottomScrim && (
+          <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent pointer-events-none" />
+        )}
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.item.imdbId === next.item.imdbId &&
+    prev.item.posterUrl === next.item.posterUrl &&
+    prev.item.title === next.item.title &&
+    prev.showTvBadge === next.showTvBadge &&
+    prev.aspectClass === next.aspectClass &&
+    prev.hideBottomScrim === next.hideBottomScrim &&
+    prev.className === next.className
+);
 
-      {!hideBottomScrim && (
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent pointer-events-none" />
-      )}
-    </div>
-  );
-};
+MediaPoster.displayName = 'MediaPoster';

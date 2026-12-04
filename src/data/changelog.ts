@@ -10,12 +10,27 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.14',
+    versionCode: 15,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Saltar Intro, Créditos con Similares/Saga, Auto-Actualizador interno, ClearLogos y Motor Fire TV Ultra-Fluido',
+    isCurrent: true,
+    highlights: [
+      'Actualizador automático integrado desde GitHub Releases: a partir de esta versión La App detecta nuevas actualizaciones al iniciar, descarga la APK con barra de progreso y lanza la instalación directa en Fire TV y Android sin volver a usar Downloader.',
+      'Botón flotante «⏭ Saltar Intro (OK)» y detección exacta de créditos finales (TheIntroDB para películas/series y AniSkip para anime), tanto en el reproductor nativo de Fire TV como en Android y Web.',
+      'Carrusel inteligente «A continuación / Películas similares» en los créditos finales de cada película: prioriza automáticamente la siguiente entrega de la misma Saga y muestra títulos similares reales de IMDb navegables con el control remoto.',
+      'Motor nativo Fire TV ExoPlayer de nueva generación: transporte HTTP/2 con OkHttp, caché local inteligente de 80 MB en disco (SimpleCache), arranque rápido de 1.5s, búfer trasero en RAM de 15s para retrocesos instantáneos (-10s) y reintento silencioso automático ante microcortes de Wi-Fi.',
+      'Logotipos oficiales transparentes (ClearLogos) en el banner principal de Inicio y dentro de cada ficha, con respaldo automático a tipografía cinematográfica.',
+      'Fluidez y gestión de memoria: modo GPU-Lite para Fire TV (sin filtros pesados), listas largas virtualizadas con TanStack Virtual, caché persistente en IndexedDB y limpieza automática de memoria Android al cambiar de pestañas.',
+    ],
+  },
+  {
     version: '1.0.13',
     versionCode: 14,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Menú lateral de Ajustes en Fire TV (Formato, Audio+, Calidad, Velocidad, Modo Noche, Subtítulos) y Siguiente Episodio automático',
-    isCurrent: true,
     highlights: [
       'Nuevo panel lateral «⚙ Ajustes» en el reproductor nativo de Fire TV (100% manejable con las flechas y OK del control remoto, con memoria automática de tus preferencias).',
       'Formato de imagen en vivo: cambia al instante entre «Ajustar (Original)», «Rellenar (Zoom sin deformar)» para eliminar franjas negras en películas panorámicas y «Estirar (Pantalla completa)».',

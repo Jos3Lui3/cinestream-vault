@@ -103,6 +103,7 @@ jobs:
         working-directory: android-native
         env:
           CINESTREAM_APP_URL: ${{ inputs.app_url || 'https://ais-pre-3coe5ggx5anz2xueyjl6mt-468797739242.us-east5.run.app' }}
+          CINESTREAM_GITHUB_REPO: ${{ github.repository }}
         run: gradle assembleRelease --no-daemon
 
       - name: Rename APK for easy installation

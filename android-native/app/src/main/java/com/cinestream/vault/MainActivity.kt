@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var activePopupWebView: WebView? = null
     private var nativeTvPlayer: NativeTvPlayerOverlay? = null
+    private var appUpdateManager: AppUpdateManager? = null
     private var lastBackPressMs: Long = 0L
     @Volatile
     private var isTvPlayerOpen: Boolean = false
@@ -490,6 +491,16 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(authPopupContainer)
         rootContainer.addView(errorOverlay)
 
+        appUpdateManager = AppUpdateManager(this) { payload ->
+            val safeJson = payload.toString()
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cinestream:app-update-status', { detail: $safeJson }));",
+                    null
+                )
+            }
+        }
+
         if (isFireOrAndroidTv) {
             nativeTvPlayer = NativeTvPlayerOverlay(this, object : NativeTvPlayerOverlay.Callbacks {
                 override fun onProgressUpdate(currentSeconds: Int, durationSeconds: Int, isPlaying: Boolean) {
@@ -520,6 +531,19 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         webView.evaluateJavascript(
                             "window.dispatchEvent(new CustomEvent('cinestream:native-player-select-episode', { detail: { season: $season, episode: $episode } }));",
+                            null
+                        )
+                    }
+                }
+
+                override fun onSelectSimilarMovie(imdbId: String) {
+                    hasLaunchedNativeForCurrentLoad = false
+                    nativeBypassedForCurrentLoad = false
+                    capturedStreamHost = ""
+                    val safeId = imdbId.replace("'", "").replace("\"", "").trim()
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-play-similar', { detail: { imdbId: '$safeId' } }));",
                             null
                         )
                     }
@@ -1909,8 +1933,21 @@ class MainActivity : AppCompatActivity() {
         fun getVersionCode(): Int = BuildConfig.VERSION_CODE
 
         @JavascriptInterface
+        fun getGithubRepo(): String = BuildConfig.GITHUB_REPO
+
+        @JavascriptInterface
         fun openServerUrlDialog() {
             showServerUrlDialog()
+        }
+
+        @JavascriptInterface
+        fun checkForAppUpdate() {
+            appUpdateManager?.checkForUpdate()
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallUpdate(downloadUrl: String) {
+            appUpdateManager?.downloadAndInstall(downloadUrl)
         }
 
         @JavascriptInterface
@@ -1941,6 +1978,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setTvSeriesData(isSeries: Boolean, season: Int, episode: Int, seasonsJson: String) {
             nativeTvPlayer?.setSeriesData(isSeries, season, episode, seasonsJson)
+        }
+
+        @JavascriptInterface
+        fun setTvSkipSegments(introStartSec: Int, introEndSec: Int, creditsStartSec: Int) {
+            nativeTvPlayer?.setSkipSegments(introStartSec, introEndSec, creditsStartSec)
+        }
+
+        @JavascriptInterface
+        fun setTvEndCreditsSimilars(similarsJson: String) {
+            nativeTvPlayer?.setEndCreditsSimilars(similarsJson)
         }
 
         @JavascriptInterface
@@ -1989,6 +2036,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            nativeTvPlayer?.trimMemoryCaches()
+            runOnUiThread {
+                try {
+                    // Clear RAM cache only (false keeps disk cache intact for speed)
+                    if (::webView.isInitialized) {
+                        webView.clearCache(false)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        nativeTvPlayer?.trimMemoryCaches()
+        runOnUiThread {
+            try {
+                if (::webView.isInitialized) {
+                    webView.clearCache(false)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun onStop() {
         nativeTvPlayer?.stopAndHide(clearSubtitles = false)
         super.onStop()
@@ -1996,6 +2073,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         nativeTvPlayer?.stopAndHide(clearSubtitles = true)
+        nativeTvPlayer?.trimMemoryCaches()
         closeAuthPopup()
         webView.destroy()
         super.onDestroy()

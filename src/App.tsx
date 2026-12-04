@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   Compass,
+  Download,
   Flame,
   Info,
   Layers,
@@ -66,6 +67,8 @@ import { ActiveHomeCategory, CategoryCatalogView } from './components/CategoryCa
 import { SagasHubView } from './components/SagasHubView';
 import { TvNavigationRail, TvNavSection } from './components/TvNavigationRail';
 import { TvQrDisplayModal, TvQrPhoneApproveModal } from './components/TvQrAuthModal';
+import { ClearLogoTitle } from './components/ClearLogoTitle';
+import { useNativeAppUpdater } from './components/ApkAutoUpdateCard';
 import {
   countSagaEntries,
   getSagaAverageRating,
@@ -264,6 +267,12 @@ export default function App() {
   const [uiPrefs, setUiPrefs] = useState<UserUiPreferences>(() => readStoredUiPreferences());
   const uiPrefsRef = useRef<UserUiPreferences>(uiPrefs);
   const t = UI_STRINGS[uiPrefs.uiLanguage];
+  const {
+    supportsInAppUpdater,
+    updateState: apkUpdateState,
+    installNow: installApkUpdateNow
+  } = useNativeAppUpdater(true);
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
 
   const openSettingsSection = useCallback((section: SettingsSubTab = 'general') => {
     setSettingsSubTab(section);
@@ -2998,6 +3007,65 @@ export default function App() {
           </div>
         )}
 
+        {/* IN-APP APK AUTO-UPDATE BANNER (GitHub Releases) */}
+        {supportsInAppUpdater &&
+          apkUpdateState.hasUpdate &&
+          apkUpdateState.downloadUrl &&
+          !dismissedUpdateBanner && (
+            <div
+              data-tv-row-section="true"
+              className="mb-5 rounded-2xl bg-gradient-to-r from-amber-500/20 via-[#151826] to-[#11141E] border border-amber-500/55 px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                    Actualización lista de La App
+                  </p>
+                  <p className="font-display text-sm sm:text-base font-bold text-white truncate">
+                    Nueva versión v{apkUpdateState.latestVersion} disponible
+                    {apkUpdateState.status === 'downloading'
+                      ? ` · Descargando ${apkUpdateState.progress || 0}%`
+                      : ''}
+                  </p>
+                  {apkUpdateState.error && (
+                    <p className="text-xs text-amber-200 mt-0.5">{apkUpdateState.error}</p>
+                  )}
+                </div>
+              </div>
+
+              <div data-tv-row-group="true" className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={apkUpdateState.status === 'downloading'}
+                  onClick={installApkUpdateNow}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                >
+                  {apkUpdateState.status === 'downloading' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  <span>
+                    {apkUpdateState.status === 'downloading'
+                      ? `Descargando ${apkUpdateState.progress || 0}%`
+                      : 'Actualizar ahora'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedUpdateBanner(true)}
+                  aria-label="Cerrar aviso de actualización"
+                  className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* TAB 1: HOME MENU (Hero + Swimlanes OR Endless Category Grid OR Movie Sagas Tree) */}
         {activeTab === 'explore' && activeSagasView.open && (
           <div>
@@ -3103,8 +3171,15 @@ export default function App() {
 
               {/* Centered Bottom Hero Info Stack */}
               <div className="absolute bottom-6 left-4 right-4 z-10 flex flex-col items-center text-center gap-3.5 max-w-2xl mx-auto">
-                <h1
+                <ClearLogoTitle
+                  imdbId={currentHeroItem.imdbId}
+                  title={currentHeroItem.title}
                   onClick={() => setSelectedDetailItem(currentHeroItem)}
+                  logoClassName={
+                    isTvMode
+                      ? 'max-h-20 max-w-[340px]'
+                      : 'max-h-20 sm:max-h-28 max-w-[270px] sm:max-w-[420px]'
+                  }
                   className="font-display font-bold text-white uppercase tracking-wider drop-shadow-lg cursor-pointer hover:text-amber-200 transition-colors"
                   style={{
                     fontSize: isTvMode
@@ -3112,9 +3187,7 @@ export default function App() {
                       : 'clamp(1.85rem, 4vw, 3.25rem)',
                     lineHeight: 1.08
                   }}
-                >
-                  {currentHeroItem.title}
-                </h1>
+                />
 
                 {/* Metadata Line: [R] 2024 • Film • Adventure • 8.5 ★ */}
                 <div className="flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm font-medium text-slate-200">

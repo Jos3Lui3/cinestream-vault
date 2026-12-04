@@ -1,6 +1,8 @@
 package com.cinestream.vault
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -8,12 +10,14 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -27,8 +31,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
@@ -36,21 +45,31 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 100% Native Android Hardware SurfaceView Cinema Player (Media3 ExoPlayer) for Amazon Fire TV.
  *
- * Features (v1.0.13):
+ * Features (v1.0.14):
+ * - OkHttp HTTP/2 pooling + 80MB LRU SimpleCache + smart DefaultLoadControl (1.5s fast start, 20-50s buffer, 15s instant back-buffer)
+ * - Automatic 2x silent stream retry on transient Wi-Fi drops before falling back to WebView
  * - High-bitrate initial bandwidth estimate (25 Mbps) so HLS starts on maximum HD quality immediately
  * - Interactive D-pad timeline scrubbing (press UP from controls to move freely anywhere on the bar)
  * - Sleek right-side "Ajustes" panel (Real HLS Quality tracks, Playback Speed, Aspect Ratio / Fill / Zoom,
  *   Hardware Audio+ Volume Booster via LoudnessEnhancer, Night Mode Dimmer, Live Subtitle Size & Sync Offset)
+ * - Automatic "Saltar Intro (OK)" floating button powered by TheIntroDB & AniSkip
  * - Automatic "Siguiente episodio en 10s" floating countdown card for Series & Anime
- * - Native Series Season & Episode picker drawer + instant "Siguiente" episode button
- * - Crisp live WebVTT/SRT Spanish subtitles synced to ExoPlayer clock with 1-click toggle
- * - Native Fire TV D-pad remote control + automatic cloud progress sync
+ * - Automatic "A continuación · Películas similares" end-credits strip for Movies (Saga-next first!)
+ * - Native Series Season & Episode picker drawer + crisp live WebVTT/SRT Spanish subtitles
  */
 @OptIn(UnstableApi::class)
 class NativeTvPlayerOverlay(
@@ -61,6 +80,7 @@ class NativeTvPlayerOverlay(
         fun onProgressUpdate(currentSeconds: Int, durationSeconds: Int, isPlaying: Boolean)
         fun onRequestNextServer()
         fun onSelectEpisode(season: Int, episode: Int)
+        fun onSelectSimilarMovie(imdbId: String)
         fun onRequestClosePlayer(finalSeconds: Int, durationSeconds: Int)
         fun onFallbackToWebView(reason: String)
     }
@@ -75,6 +95,26 @@ class NativeTvPlayerOverlay(
         val episode: Int,
         val title: String,
         val duration: String
+    )
+
+    private data class EndCreditMovie(
+        val imdbId: String,
+        val title: String,
+        val year: String,
+        val rating: String,
+        val posterUrl: String,
+        val badge: String
+    )
+
+    private data class StreamLaunchParams(
+        val streamUrl: String,
+        val referer: String,
+        val origin: String,
+        val userAgent: String,
+        val cookie: String,
+        val tokenName: String,
+        val tokenValue: String,
+        val streamOrigin: String
     )
 
     private data class HudAction(
@@ -98,14 +138,48 @@ class NativeTvPlayerOverlay(
 
         private const val QUALITY_AUTO_MAX = -1
         private const val QUALITY_AUTO_ADAPTIVE = 0
+        private const val MAX_SILENT_RETRIES = 2
 
         private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         private val AUDIO_BOOST_MB = intArrayOf(0, 400, 800, 1200)
         private val NIGHT_DIM_ALPHAS = floatArrayOf(0f, 0.20f, 0.40f, 0.60f)
         private val SUBTITLE_SIZE_SP = floatArrayOf(18f, 22f, 28f)
+
+        @Volatile
+        private var sharedCache: SimpleCache? = null
+
+        private val sharedOkHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(18, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        private val posterExecutor = Executors.newFixedThreadPool(2)
+
+        private fun getOrCreateSimpleCache(appContext: Context): SimpleCache? {
+            sharedCache?.let { return it }
+            return synchronized(this) {
+                sharedCache?.let { return@synchronized it }
+                try {
+                    val cacheDir = File(appContext.cacheDir, "exoplayer_hls_cache")
+                    val evictor = LeastRecentlyUsedCacheEvictor(80L * 1024L * 1024L)
+                    val dbProvider = StandaloneDatabaseProvider(appContext)
+                    SimpleCache(cacheDir, evictor, dbProvider).also {
+                        sharedCache = it
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val posterBitmapCache = ConcurrentHashMap<String, Bitmap>()
 
     val container: FrameLayout = FrameLayout(context).apply {
         setBackgroundColor(Color.BLACK)
@@ -156,12 +230,22 @@ class NativeTvPlayerOverlay(
     private val progressThumb: View
     private val buttonRow: LinearLayout
 
-    // Floating "Siguiente episodio en 10s" card for Series & Anime
+    // Floating "⏭ Saltar Intro (OK)" Button (TheIntroDB + AniSkip)
+    private val skipIntroButton: TextView
+
+    // Floating "Siguiente episodio en 10s" Card for Series & Anime
     private val nextEpisodeCard: LinearLayout
     private val nextEpisodeCountdownLabel: TextView
     private val nextEpisodeTitleLabel: TextView
     private val nextEpisodePlayBtn: TextView
     private val nextEpisodeCancelBtn: TextView
+
+    // Floating End-Credits "A continuación · Películas similares" Strip (Saga-next first!)
+    private val endCreditsPanel: LinearLayout
+    private val endCreditsHeader: TextView
+    private val endCreditsScroll: HorizontalScrollView
+    private val endCreditsRow: LinearLayout
+    private val endCreditsCardViews: MutableList<Pair<EndCreditMovie, LinearLayout>> = mutableListOf()
 
     // Native Series Episodes Drawer
     private val episodesDrawer: LinearLayout
@@ -186,6 +270,12 @@ class NativeTvPlayerOverlay(
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
+    // Stream retry state
+    private var lastStreamParams: StreamLaunchParams? = null
+    private var silentRetryCount: Int = 0
+    private var lastKnownPositionMs: Long = 0L
+    private var pendingRetryRunnable: Runnable? = null
+
     private var currentTitle: String = ""
     private var currentResolutionText: String = "HD Nativo"
 
@@ -201,6 +291,13 @@ class NativeTvPlayerOverlay(
     private var subtitleOffsetMs: Long = 0L
     private var subtitleCues: List<SubtitleCue> = emptyList()
 
+    // Skip Intro & Exact Credits markers (TheIntroDB + AniSkip)
+    private var introStartSec: Int = -1
+    private var introEndSec: Int = -1
+    private var creditsStartSec: Int = -1
+    private var introDismissedForCurrent: Boolean = false
+    private var isSkipIntroVisible: Boolean = false
+
     // Series metadata for native episode selector & auto-next countdown
     private var isSeriesContent: Boolean = false
     private var currentSeason: Int = 1
@@ -212,6 +309,12 @@ class NativeTvPlayerOverlay(
     private var nextEpisodeDismissedForCurrent: Boolean = false
     private var nextEpisodeCountdownSec: Int = 10
     private var nextEpisodeFocusedBtn: Int = 0 // 0 = Play now, 1 = Cancel
+
+    // End-Credits Movie Recommendations state
+    private var endCreditMovies: List<EndCreditMovie> = emptyList()
+    private var isEndCreditsVisible: Boolean = false
+    private var endCreditsDismissedForCurrent: Boolean = false
+    private var focusedEndCreditIndex: Int = 0
 
     // HUD focus state: buttons row vs timeline scrub bar
     private var focusedHudIndex: Int = 1
@@ -380,7 +483,6 @@ class NativeTvPlayerOverlay(
             )
         }
 
-        // Interactive Timeline Scrub Hint (shown when user moves UP onto timeline)
         scrubHintView = TextView(context).apply {
             text = "◀ ▶ Mueve en la barra de duración · Pulsa OK para saltar · ▼ Volver a botones"
             setTextColor(Color.parseColor("#FDE68A"))
@@ -391,7 +493,6 @@ class NativeTvPlayerOverlay(
         }
         bottomBar.addView(scrubHintView)
 
-        // Interactive Timeline Bar + Live Timestamp Row
         val timeRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -460,7 +561,6 @@ class NativeTvPlayerOverlay(
         timeRow.addView(timeTextView)
         bottomBar.addView(timeRow)
 
-        // Dynamic Controls Button Row
         buttonRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -472,6 +572,33 @@ class NativeTvPlayerOverlay(
         bottomBar.addView(buttonRow)
         hudOverlay.addView(bottomBar)
         container.addView(hudOverlay)
+
+        // Floating "⏭ Saltar Intro (OK)" Pill
+        skipIntroButton = TextView(context).apply {
+            text = "⏭ Saltar Intro  (OK)"
+            setTextColor(Color.parseColor("#090A0F"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(11), dp(20), dp(11))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(3), Color.WHITE)
+            }
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { performSkipIntro() }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = dp(36)
+                bottomMargin = dp(42)
+            }
+        }
+        container.addView(skipIntroButton)
 
         // Floating Bottom-Right "Siguiente episodio en 10s" Card (Series & Anime)
         nextEpisodeCard = LinearLayout(context).apply {
@@ -540,7 +667,50 @@ class NativeTvPlayerOverlay(
         nextEpisodeCard.addView(nextEpisodeBtnRow)
         container.addView(nextEpisodeCard)
 
-        // Native Series Episodes Drawer (rendered over video cleanly with D-pad focus)
+        // Floating End-Credits Movie Recommendations Strip (Saga-next first + IMDb Similars)
+        endCreditsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(22), dp(14), dp(22), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 10, 13, 22))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(2), Color.argb(170, 245, 158, 11))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                leftMargin = dp(28)
+                rightMargin = dp(28)
+                bottomMargin = dp(24)
+            }
+        }
+        endCreditsHeader = TextView(context).apply {
+            text = "🎬 A continuación · ◀ ▶ elegir · OK reproducir · Atrás ocultar"
+            setTextColor(Color.parseColor("#FBBF24"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(10))
+        }
+        endCreditsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        endCreditsScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(endCreditsRow)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        endCreditsPanel.addView(endCreditsHeader)
+        endCreditsPanel.addView(endCreditsScroll)
+        container.addView(endCreditsPanel)
+
+        // Native Series Episodes Drawer
         episodesDrawer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -601,7 +771,7 @@ class NativeTvPlayerOverlay(
         episodesDrawer.addView(drawerEpisodeScroll)
         container.addView(episodesDrawer)
 
-        // Sleek Right-Side Settings Panel (Quality, Speed, Image Format, Audio+, Night Mode, Subtitles)
+        // Sleek Right-Side Settings Panel
         settingsPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -675,6 +845,57 @@ class NativeTvPlayerOverlay(
         }
     }
 
+    fun setSkipSegments(introStart: Int, introEnd: Int, creditsStart: Int) {
+        mainHandler.post {
+            introStartSec = introStart
+            introEndSec = introEnd
+            creditsStartSec = creditsStart
+            introDismissedForCurrent = false
+            updateClockAndSubtitles()
+        }
+    }
+
+    fun setEndCreditsSimilars(similarsJson: String) {
+        mainHandler.post {
+            val parsed = mutableListOf<EndCreditMovie>()
+            if (similarsJson.isNotBlank()) {
+                try {
+                    val arr = JSONArray(similarsJson)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("imdbId", "").trim()
+                        val title = obj.optString("title", "").trim()
+                        if (id.isEmpty() || title.isEmpty()) continue
+                        parsed.add(
+                            EndCreditMovie(
+                                imdbId = id,
+                                title = title,
+                                year = obj.optString("year", ""),
+                                rating = obj.optString("rating", ""),
+                                posterUrl = obj.optString("posterUrl", ""),
+                                badge = obj.optString("badge", "")
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            endCreditMovies = parsed.take(6)
+            focusedEndCreditIndex = 0
+            if (isEndCreditsVisible) {
+                if (endCreditMovies.isEmpty()) {
+                    hideEndCreditsPanel(markDismissed = false)
+                } else {
+                    renderEndCreditsCards()
+                }
+            }
+        }
+    }
+
+    fun trimMemoryCaches() {
+        posterBitmapCache.clear()
+    }
+
     fun setSeriesData(isSeries: Boolean, season: Int, episode: Int, seasonsJson: String) {
         mainHandler.post {
             isSeriesContent = isSeries
@@ -738,206 +959,296 @@ class NativeTvPlayerOverlay(
         streamOrigin: String,
         startPositionSeconds: Int
     ) {
+        val params = StreamLaunchParams(
+            streamUrl = streamUrl,
+            referer = referer,
+            origin = origin,
+            userAgent = userAgent,
+            cookie = cookie,
+            tokenName = tokenName,
+            tokenValue = tokenValue,
+            streamOrigin = streamOrigin
+        )
         mainHandler.post {
-            releasePlayerOnly()
-            isActiveSession = true
-            hasRenderedFirstFrame = false
-            isDrawerOpen = false
-            episodesDrawer.visibility = View.GONE
-            isSettingsOpen = false
-            settingsPanel.visibility = View.GONE
-            hideNextEpisodePrompt(markDismissed = false)
-            nextEpisodeDismissedForCurrent = false
-            isTimelineFocused = false
-            scrubPreviewMs = -1L
+            cancelPendingRetry()
+            lastStreamParams = params
+            silentRetryCount = 0
+            lastKnownPositionMs = startPositionSeconds.coerceAtLeast(0) * 1000L
+            playStreamInternal(params, startPositionSeconds, isRetry = false)
+        }
+    }
 
-            // Reset per-video transient settings while preserving user's saved aspect/audio+/night/sub-size
+    private fun playStreamInternal(
+        params: StreamLaunchParams,
+        startPositionSeconds: Int,
+        isRetry: Boolean
+    ) {
+        releasePlayerOnly()
+        isActiveSession = true
+        hasRenderedFirstFrame = false
+        isDrawerOpen = false
+        episodesDrawer.visibility = View.GONE
+        isSettingsOpen = false
+        settingsPanel.visibility = View.GONE
+        hideNextEpisodePrompt(markDismissed = false)
+        hideEndCreditsPanel(markDismissed = false)
+        hideSkipIntroButton(markDismissed = false)
+        if (!isRetry) {
+            nextEpisodeDismissedForCurrent = false
+            endCreditsDismissedForCurrent = false
+            introDismissedForCurrent = false
             availableVideoHeights = emptyList()
             selectedQualityHeight = QUALITY_AUTO_MAX
             playbackSpeed = 1.0f
             subtitleOffsetMs = 0L
-
-            currentResolutionText = "Iniciando HD..."
-            titleTextView.text = currentTitle.ifBlank { "Reproduciendo" }
-            metaBadgeView.text = "Reproductor Nativo HD · Seleccionando máxima calidad..."
-            loadingLabel.text = "Cargando video en alta definición..."
-            loadingOverlay.visibility = View.VISIBLE
-            container.visibility = View.VISIBLE
-            container.requestFocus()
-            applyAspectMode()
-            applyNightDimMode()
-            applySubtitleSize()
-            refreshSettingsPanelStyles()
-            rebuildHudButtons()
-            setHudVisible(true)
-
-            val headers = HashMap<String, String>()
-            if (referer.isNotBlank()) headers["Referer"] = referer
-            if (origin.isNotBlank()) headers["Origin"] = origin
-            if (cookie.isNotBlank()) headers["Cookie"] = cookie
-
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent(userAgent.ifBlank { "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" })
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(12_000)
-                .setReadTimeoutMs(18_000)
-                .setDefaultRequestProperties(headers)
-
-            // Stamp IP-bound ?token= / ?cast_token= onto static /pl/ sub-playlists and segments
-            val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
-                val reqUri = dataSpec.uri
-                val reqOrigin = "${reqUri.scheme}://${reqUri.authority}"
-                if (
-                    tokenValue.isNotBlank() &&
-                    streamOrigin.isNotBlank() &&
-                    reqOrigin.equals(streamOrigin, ignoreCase = true) &&
-                    reqUri.getQueryParameter(tokenName).isNullOrEmpty()
-                ) {
-                    val stamped = reqUri.buildUpon()
-                        .appendQueryParameter(tokenName, tokenValue)
-                        .build()
-                    dataSpec.withUri(stamped)
-                } else {
-                    dataSpec
-                }
-            }
-
-            // Start immediately at top HD bitrate (25 Mbps initial estimate) instead of blurry 360p/480p ramp-up
-            val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-                .setInitialBitrateEstimate(25_000_000L)
-                .build()
-            val adaptiveFactory = AdaptiveTrackSelection.Factory(
-                2_000,   // minDurationForQualityIncreaseMs: climb quickly
-                15_000,  // maxDurationForQualityDecreaseMs: stay crisp longer
-                10_000,  // minDurationToRetainAfterDiscardMs
-                0.85f    // bandwidthFraction
-            )
-            val selector = DefaultTrackSelector(context, adaptiveFactory)
-            trackSelector = selector
-            applyQualitySelectionToSelector()
-
-            val mediaSourceFactory = DefaultMediaSourceFactory(resolvingFactory)
-            val player = ExoPlayer.Builder(context)
-                .setMediaSourceFactory(mediaSourceFactory)
-                .setTrackSelector(selector)
-                .setBandwidthMeter(bandwidthMeter)
-                .build()
-
-            exoPlayer = player
-            playerView.player = player
-            player.setPlaybackSpeed(playbackSpeed)
-
-            currentAudioSessionId = player.audioSessionId
-            applyAudioBoost()
-
-            player.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    when (playbackState) {
-                        Player.STATE_BUFFERING -> {
-                            loadingOverlay.visibility = if (hasRenderedFirstFrame) View.GONE else View.VISIBLE
-                        }
-                        Player.STATE_READY -> {
-                            loadingOverlay.visibility = View.GONE
-                            refreshHudStyles()
-                            if (player.isPlaying) {
-                                scheduleHudAutoHide()
-                            }
-                        }
-                        Player.STATE_ENDED -> {
-                            loadingOverlay.visibility = View.GONE
-                            emitProgressNow()
-                            if (isSeriesContent && !nextEpisodeDismissedForCurrent && findNextEpisodeTarget() != null) {
-                                if (!isNextEpisodePromptVisible) {
-                                    showNextEpisodePrompt(initialSeconds = 10)
-                                }
-                            } else {
-                                setHudVisible(true)
-                            }
-                        }
-                        else -> Unit
-                    }
-                }
-
-                override fun onRenderedFirstFrame() {
-                    hasRenderedFirstFrame = true
-                    loadingOverlay.visibility = View.GONE
-                    scheduleHudAutoHide()
-                }
-
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    refreshHudStyles()
-                    if (isPlaying) {
-                        scheduleHudAutoHide()
-                    } else {
-                        mainHandler.removeCallbacks(hideHudRunnable)
-                    }
-                    emitProgressNow()
-                }
-
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (videoSize.width > 0 && videoSize.height > 0) {
-                        currentResolutionText = "${videoSize.height}p HD"
-                        updateMetaBadge()
-                    }
-                }
-
-                override fun onTracksChanged(tracks: Tracks) {
-                    val heights = linkedSetOf<Int>()
-                    for (group in tracks.groups) {
-                        if (group.type == C.TRACK_TYPE_VIDEO) {
-                            for (i in 0 until group.length) {
-                                val h = group.getTrackFormat(i).height
-                                if (h >= 240) {
-                                    heights.add(h)
-                                }
-                            }
-                        }
-                    }
-                    val sorted = heights.sortedDescending()
-                    if (sorted != availableVideoHeights) {
-                        availableVideoHeights = sorted
-                        refreshSettingsPanelStyles()
-                    }
-                }
-
-                override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                    if (audioSessionId != currentAudioSessionId) {
-                        releaseLoudnessEnhancer()
-                        currentAudioSessionId = audioSessionId
-                        applyAudioBoost()
-                    }
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    val reason = error.errorCodeName
-                    stopAndHide(clearSubtitles = false)
-                    callbacks.onFallbackToWebView(reason)
-                }
-            })
-
-            val mediaItemBuilder = MediaItem.Builder()
-                .setUri(Uri.parse(streamUrl))
-            val lowerUrl = streamUrl.lowercase()
-            if (lowerUrl.contains(".m3u8") || lowerUrl.contains("/pl/") || lowerUrl.contains("/hls/")) {
-                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
-
-            player.setMediaItem(mediaItemBuilder.build())
-            if (startPositionSeconds > 15) {
-                player.seekTo(startPositionSeconds * 1000L)
-            }
-            player.playWhenReady = true
-            player.prepare()
-
-            mainHandler.removeCallbacks(tickerRunnable)
-            mainHandler.removeCallbacks(progressSyncRunnable)
-            mainHandler.post(tickerRunnable)
-            mainHandler.postDelayed(progressSyncRunnable, 5000L)
         }
+        isTimelineFocused = false
+        scrubPreviewMs = -1L
+
+        currentResolutionText = if (isRetry) "Reconectando HD..." else "Iniciando HD..."
+        titleTextView.text = currentTitle.ifBlank { "Reproduciendo" }
+        metaBadgeView.text = if (isRetry) {
+            "Reconectando señal automáticamente ($silentRetryCount/$MAX_SILENT_RETRIES)..."
+        } else {
+            "Reproductor Nativo HD · Seleccionando máxima calidad..."
+        }
+        loadingLabel.text = if (isRetry) {
+            "Reconectando señal ($silentRetryCount/$MAX_SILENT_RETRIES)..."
+        } else {
+            "Cargando video en alta definición..."
+        }
+        loadingOverlay.visibility = View.VISIBLE
+        container.visibility = View.VISIBLE
+        container.requestFocus()
+        applyAspectMode()
+        applyNightDimMode()
+        applySubtitleSize()
+        refreshSettingsPanelStyles()
+        rebuildHudButtons()
+        setHudVisible(!isRetry)
+
+        val headers = HashMap<String, String>()
+        if (params.referer.isNotBlank()) headers["Referer"] = params.referer
+        if (params.origin.isNotBlank()) headers["Origin"] = params.origin
+        if (params.cookie.isNotBlank()) headers["Cookie"] = params.cookie
+
+        // OkHttp HTTP/2 pooled DataSource (fast TLS handshakes & resilient Fire Stick Wi-Fi handling)
+        val httpFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
+            .setUserAgent(
+                params.userAgent.ifBlank {
+                    "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
+                }
+            )
+            .setDefaultRequestProperties(headers)
+
+        // Stamp IP-bound ?token= / ?cast_token= onto static /pl/ sub-playlists and segments
+        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+            val reqUri = dataSpec.uri
+            val reqOrigin = "${reqUri.scheme}://${reqUri.authority}"
+            if (
+                params.tokenValue.isNotBlank() &&
+                params.streamOrigin.isNotBlank() &&
+                reqOrigin.equals(params.streamOrigin, ignoreCase = true) &&
+                reqUri.getQueryParameter(params.tokenName).isNullOrEmpty()
+            ) {
+                val stamped = reqUri.buildUpon()
+                    .appendQueryParameter(params.tokenName, params.tokenValue)
+                    .build()
+                dataSpec.withUri(stamped)
+            } else {
+                dataSpec
+            }
+        }
+
+        // Local 80MB LRU SimpleCache for ultra-responsive seeking & Wi-Fi micro-drop protection
+        val cache = getOrCreateSimpleCache(context.applicationContext)
+        val dataSourceFactory = if (cache != null) {
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(resolvingFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            resolvingFactory
+        }
+
+        // Smart LoadControl: fast 1.5s start, deep 20-50s anti-stutter buffer, 15s instant RAM back-buffer
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(20_000, 50_000, 1_500, 3_000)
+            .setBackBuffer(15_000, true)
+            .build()
+
+        // Start immediately at top HD bitrate (25 Mbps initial estimate)
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(25_000_000L)
+            .build()
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            2_000,
+            15_000,
+            10_000,
+            0.85f
+        )
+        val selector = DefaultTrackSelector(context, adaptiveFactory)
+        trackSelector = selector
+        applyQualitySelectionToSelector()
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val player = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setTrackSelector(selector)
+            .setBandwidthMeter(bandwidthMeter)
+            .setLoadControl(loadControl)
+            .build()
+
+        exoPlayer = player
+        playerView.player = player
+        player.setPlaybackSpeed(playbackSpeed)
+
+        currentAudioSessionId = player.audioSessionId
+        applyAudioBoost()
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        loadingOverlay.visibility = if (hasRenderedFirstFrame) View.GONE else View.VISIBLE
+                    }
+                    Player.STATE_READY -> {
+                        loadingOverlay.visibility = View.GONE
+                        refreshHudStyles()
+                        if (player.isPlaying) {
+                            scheduleHudAutoHide()
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        loadingOverlay.visibility = View.GONE
+                        emitProgressNow()
+                        if (isSeriesContent && !nextEpisodeDismissedForCurrent && findNextEpisodeTarget() != null) {
+                            if (!isNextEpisodePromptVisible) {
+                                showNextEpisodePrompt(initialSeconds = 10)
+                            }
+                        } else if (!isSeriesContent && !endCreditsDismissedForCurrent && endCreditMovies.isNotEmpty()) {
+                            if (!isEndCreditsVisible) {
+                                showEndCreditsPanel()
+                            }
+                        } else {
+                            setHudVisible(true)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                silentRetryCount = 0
+                loadingOverlay.visibility = View.GONE
+                scheduleHudAutoHide()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                refreshHudStyles()
+                if (isPlaying) {
+                    scheduleHudAutoHide()
+                } else {
+                    mainHandler.removeCallbacks(hideHudRunnable)
+                }
+                emitProgressNow()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    currentResolutionText = "${videoSize.height}p HD"
+                    updateMetaBadge()
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val heights = linkedSetOf<Int>()
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_VIDEO) {
+                        for (i in 0 until group.length) {
+                            val h = group.getTrackFormat(i).height
+                            if (h >= 240) {
+                                heights.add(h)
+                            }
+                        }
+                    }
+                }
+                val sorted = heights.sortedDescending()
+                if (sorted != availableVideoHeights) {
+                    availableVideoHeights = sorted
+                    refreshSettingsPanelStyles()
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (audioSessionId != currentAudioSessionId) {
+                    releaseLoudnessEnhancer()
+                    currentAudioSessionId = audioSessionId
+                    applyAudioBoost()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val isTransientNetwork =
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+
+                val retryParams = lastStreamParams
+                if (isTransientNetwork && silentRetryCount < MAX_SILENT_RETRIES && retryParams != null && isActiveSession) {
+                    silentRetryCount++
+                    val resumeSec = (lastKnownPositionMs / 1000L).toInt().coerceAtLeast(0)
+                    loadingLabel.text = "Reconectando señal ($silentRetryCount/$MAX_SILENT_RETRIES)..."
+                    loadingOverlay.visibility = View.VISIBLE
+                    releasePlayerOnly()
+                    cancelPendingRetry()
+                    val r = Runnable {
+                        if (isActiveSession) {
+                            playStreamInternal(retryParams, resumeSec, isRetry = true)
+                        }
+                    }
+                    pendingRetryRunnable = r
+                    mainHandler.postDelayed(r, 1200L * silentRetryCount)
+                    return
+                }
+
+                val reason = error.errorCodeName
+                stopAndHide(clearSubtitles = false)
+                callbacks.onFallbackToWebView(reason)
+            }
+        })
+
+        val mediaItemBuilder = MediaItem.Builder()
+            .setUri(Uri.parse(params.streamUrl))
+        val lowerUrl = params.streamUrl.lowercase()
+        if (lowerUrl.contains(".m3u8") || lowerUrl.contains("/pl/") || lowerUrl.contains("/hls/")) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        player.setMediaItem(mediaItemBuilder.build())
+        if (startPositionSeconds > 10) {
+            player.seekTo(startPositionSeconds * 1000L)
+        }
+        player.playWhenReady = true
+        player.prepare()
+
+        mainHandler.removeCallbacks(tickerRunnable)
+        mainHandler.removeCallbacks(progressSyncRunnable)
+        mainHandler.post(tickerRunnable)
+        mainHandler.postDelayed(progressSyncRunnable, 5000L)
+    }
+
+    private fun cancelPendingRetry() {
+        pendingRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRetryRunnable = null
     }
 
     fun stopAndHide(clearSubtitles: Boolean = true) {
         mainHandler.post {
+            cancelPendingRetry()
             if (isActiveSession) {
                 emitProgressNow()
             }
@@ -948,7 +1259,11 @@ class NativeTvPlayerOverlay(
             isTimelineFocused = false
             scrubPreviewMs = -1L
             hideNextEpisodePrompt(markDismissed = false)
+            hideEndCreditsPanel(markDismissed = false)
+            hideSkipIntroButton(markDismissed = false)
             nextEpisodeDismissedForCurrent = false
+            endCreditsDismissedForCurrent = false
+            introDismissedForCurrent = false
             mainHandler.removeCallbacks(hideHudRunnable)
             mainHandler.removeCallbacks(tickerRunnable)
             mainHandler.removeCallbacks(progressSyncRunnable)
@@ -961,9 +1276,235 @@ class NativeTvPlayerOverlay(
             episodesDrawer.visibility = View.GONE
             settingsPanel.visibility = View.GONE
             nextEpisodeCard.visibility = View.GONE
+            endCreditsPanel.visibility = View.GONE
+            skipIntroButton.visibility = View.GONE
             hudOverlay.visibility = View.GONE
             isHudVisible = false
             container.visibility = View.GONE
+        }
+    }
+
+    // =========================================================================
+    // SKIP INTRO FLOATING PILL (TheIntroDB + AniSkip)
+    // =========================================================================
+
+    private fun showSkipIntroButton() {
+        isSkipIntroVisible = true
+        updateSkipIntroMargin()
+        skipIntroButton.visibility = View.VISIBLE
+    }
+
+    private fun hideSkipIntroButton(markDismissed: Boolean) {
+        if (markDismissed) {
+            introDismissedForCurrent = true
+        }
+        isSkipIntroVisible = false
+        skipIntroButton.visibility = View.GONE
+    }
+
+    private fun performSkipIntro() {
+        val targetSec = introEndSec
+        hideSkipIntroButton(markDismissed = true)
+        if (targetSec > 0) {
+            exoPlayer?.seekTo(targetSec * 1000L)
+            updateClockAndSubtitles()
+        }
+    }
+
+    private fun updateSkipIntroMargin() {
+        val lp = skipIntroButton.layoutParams as? FrameLayout.LayoutParams ?: return
+        val desiredBottom = if (isHudVisible) dp(152) else dp(42)
+        if (lp.bottomMargin != desiredBottom) {
+            lp.bottomMargin = desiredBottom
+            skipIntroButton.layoutParams = lp
+        }
+    }
+
+    // =========================================================================
+    // END-CREDITS "A CONTINUACIÓN · SIMILARES" STRIP FOR MOVIES (SAGA-NEXT FIRST)
+    // =========================================================================
+
+    private fun showEndCreditsPanel() {
+        if (endCreditMovies.isEmpty()) return
+        isEndCreditsVisible = true
+        focusedEndCreditIndex = focusedEndCreditIndex.coerceIn(0, endCreditMovies.lastIndex)
+        hudOverlay.visibility = View.GONE
+        isHudVisible = false
+        renderEndCreditsCards()
+        endCreditsPanel.visibility = View.VISIBLE
+        updateSubtitleMargin()
+    }
+
+    private fun hideEndCreditsPanel(markDismissed: Boolean) {
+        if (markDismissed) {
+            endCreditsDismissedForCurrent = true
+        }
+        isEndCreditsVisible = false
+        endCreditsPanel.visibility = View.GONE
+        updateSubtitleMargin()
+    }
+
+    private fun renderEndCreditsCards() {
+        endCreditsRow.removeAllViews()
+        endCreditsCardViews.clear()
+
+        endCreditMovies.forEachIndexed { idx, movie ->
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(dp(146), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) leftMargin = dp(12)
+                }
+                setOnClickListener {
+                    selectEndCreditMovie(movie)
+                }
+            }
+
+            val posterFrame = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(130), dp(185))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#141826"))
+                    cornerRadius = dp(10).toFloat()
+                }
+            }
+
+            val posterImg = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            posterFrame.addView(posterImg)
+            loadPosterIntoImageView(movie.posterUrl, posterImg)
+
+            if (movie.badge.isNotBlank()) {
+                val badgeView = TextView(context).apply {
+                    text = movie.badge
+                    setTextColor(Color.parseColor("#090A0F"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(6), dp(3), dp(6), dp(3))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#F59E0B"))
+                        cornerRadius = dp(6).toFloat()
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.START
+                    ).apply {
+                        leftMargin = dp(6)
+                        topMargin = dp(6)
+                        rightMargin = dp(6)
+                    }
+                }
+                posterFrame.addView(badgeView)
+            }
+
+            val titleTv = TextView(context).apply {
+                text = movie.title
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(2), dp(6), dp(2), 0)
+            }
+
+            val metaTv = TextView(context).apply {
+                val metaParts = mutableListOf<String>()
+                if (movie.year.isNotBlank()) metaParts.add(movie.year)
+                if (movie.rating.isNotBlank()) metaParts.add("★ ${movie.rating}")
+                text = metaParts.joinToString(" · ")
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                maxLines = 1
+                setPadding(dp(2), dp(2), dp(2), 0)
+            }
+
+            card.addView(posterFrame)
+            card.addView(titleTv)
+            card.addView(metaTv)
+            endCreditsRow.addView(card)
+            endCreditsCardViews.add(movie to card)
+        }
+        refreshEndCreditsStyles()
+    }
+
+    private fun refreshEndCreditsStyles() {
+        endCreditsCardViews.forEachIndexed { idx, (_, card) ->
+            val isFocused = idx == focusedEndCreditIndex
+            card.background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                if (isFocused) {
+                    setColor(Color.argb(65, 245, 158, 11))
+                    setStroke(dp(3), Color.parseColor("#FDE047"))
+                } else {
+                    setColor(Color.argb(175, 18, 22, 35))
+                    setStroke(dp(1), Color.argb(40, 255, 255, 255))
+                }
+            }
+        }
+        val focusedCard = endCreditsCardViews.getOrNull(focusedEndCreditIndex)?.second ?: return
+        endCreditsScroll.post {
+            val targetLeft = focusedCard.left
+            val targetRight = focusedCard.right
+            val scrollX = endCreditsScroll.scrollX
+            val width = endCreditsScroll.width
+            if (targetLeft < scrollX) {
+                endCreditsScroll.smoothScrollTo((targetLeft - dp(16)).coerceAtLeast(0), 0)
+            } else if (targetRight > scrollX + width) {
+                endCreditsScroll.smoothScrollTo((targetRight - width + dp(16)).coerceAtLeast(0), 0)
+            }
+        }
+    }
+
+    private fun selectEndCreditMovie(movie: EndCreditMovie) {
+        hideEndCreditsPanel(markDismissed = false)
+        stopAndHide(clearSubtitles = true)
+        callbacks.onSelectSimilarMovie(movie.imdbId)
+    }
+
+    private fun loadPosterIntoImageView(url: String, imageView: ImageView) {
+        if (url.isBlank()) return
+        posterBitmapCache[url]?.let { bmp ->
+            imageView.setImageBitmap(bmp)
+            return
+        }
+        imageView.tag = url
+        posterExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6_000
+                    readTimeout = 8_000
+                    setRequestProperty("User-Agent", "CineStreamVault/1.0.14")
+                }
+                if (conn.responseCode in 200..299) {
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = 2
+                    }
+                    val bmp = conn.inputStream.use { BitmapFactory.decodeStream(it, null, opts) }
+                    if (bmp != null) {
+                        if (posterBitmapCache.size > 24) {
+                            posterBitmapCache.clear()
+                        }
+                        posterBitmapCache[url] = bmp
+                        mainHandler.post {
+                            if (imageView.tag == url) {
+                                imageView.setImageBitmap(bmp)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
         }
     }
 
@@ -1027,6 +1568,7 @@ class NativeTvPlayerOverlay(
         isSettingsOpen = true
         isDrawerOpen = false
         episodesDrawer.visibility = View.GONE
+        hideEndCreditsPanel(markDismissed = false)
         isTimelineFocused = false
         scrubPreviewMs = -1L
         mainHandler.removeCallbacks(hideHudRunnable)
@@ -1236,7 +1778,6 @@ class NativeTvPlayerOverlay(
                 builder.setForceHighestSupportedBitrate(false)
             }
             else -> {
-                // Cap at selected height (+16px tolerance) and pick the highest bitrate within that tier
                 builder.setMaxVideoSize(Int.MAX_VALUE, selectedQualityHeight + 16)
                 builder.setForceHighestSupportedBitrate(true)
             }
@@ -1461,7 +2002,40 @@ class NativeTvPlayerOverlay(
             return handleDrawerKeyEvent(code)
         }
 
-        // 3. Handle floating "Siguiente episodio en 10s" prompt when HUD is hidden
+        // 3. Route D-pad inside End-Credits Movie Recommendations Strip when visible
+        if (isEndCreditsVisible) {
+            when (code) {
+                KeyEvent.KEYCODE_BACK -> {
+                    hideEndCreditsPanel(markDismissed = true)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    focusedEndCreditIndex = (focusedEndCreditIndex - 1).coerceAtLeast(0)
+                    refreshEndCreditsStyles()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    focusedEndCreditIndex = (focusedEndCreditIndex + 1)
+                        .coerceAtMost((endCreditsCardViews.size - 1).coerceAtLeast(0))
+                    refreshEndCreditsStyles()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    val selected = endCreditsCardViews.getOrNull(focusedEndCreditIndex)?.first
+                    if (selected != null) {
+                        selectEndCreditMovie(selected)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    hideEndCreditsPanel(markDismissed = false)
+                    setHudVisible(true)
+                    return true
+                }
+            }
+        }
+
+        // 4. Handle floating "Siguiente episodio en 10s" prompt when HUD is hidden
         if (isNextEpisodePromptVisible && !isHudVisible) {
             when (code) {
                 KeyEvent.KEYCODE_BACK -> {
@@ -1490,11 +2064,29 @@ class NativeTvPlayerOverlay(
             }
         }
 
+        // 5. Handle floating "⏭ Saltar Intro (OK)" pill when HUD is hidden
+        if (isSkipIntroVisible && !isHudVisible) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    performSkipIntro()
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    hideSkipIntroButton(markDismissed = true)
+                    return true
+                }
+            }
+        }
+
         val player = exoPlayer
         when (code) {
             KeyEvent.KEYCODE_BACK -> {
                 if (isNextEpisodePromptVisible) {
                     hideNextEpisodePrompt(markDismissed = true)
+                    return true
+                }
+                if (isSkipIntroVisible) {
+                    hideSkipIntroButton(markDismissed = true)
                     return true
                 }
                 if (isTimelineFocused) {
@@ -1625,10 +2217,10 @@ class NativeTvPlayerOverlay(
         if (duration <= 0L) return
         val basePos = if (scrubPreviewMs >= 0L) scrubPreviewMs else player.currentPosition.coerceAtLeast(0L)
         val stepMs = when {
-            repeatCount >= 10 -> 180_000L // 3 min when holding
-            repeatCount >= 4 -> 90_000L   // 1.5 min when holding
-            duration >= 3_600_000L -> 30_000L // 30s per tap on movies
-            else -> 15_000L               // 15s per tap on episodes
+            repeatCount >= 10 -> 180_000L
+            repeatCount >= 4 -> 90_000L
+            duration >= 3_600_000L -> 30_000L
+            else -> 15_000L
         }
         scrubPreviewMs = (basePos + direction * stepMs).coerceIn(0L, duration)
         mainHandler.removeCallbacks(hideHudRunnable)
@@ -1640,6 +2232,7 @@ class NativeTvPlayerOverlay(
         isDrawerOpen = true
         isSettingsOpen = false
         settingsPanel.visibility = View.GONE
+        hideEndCreditsPanel(markDismissed = false)
         isTimelineFocused = false
         scrubPreviewMs = -1L
         mainHandler.removeCallbacks(hideHudRunnable)
@@ -1961,6 +2554,7 @@ class NativeTvPlayerOverlay(
         hudOverlay.visibility = if (visible) View.VISIBLE else View.GONE
         updateSubtitleMargin()
         updateNextEpisodeCardMargin()
+        updateSkipIntroMargin()
         if (visible) {
             refreshHudStyles()
             updateClockAndSubtitles()
@@ -1981,6 +2575,7 @@ class NativeTvPlayerOverlay(
         val lp = subtitleView.layoutParams as? FrameLayout.LayoutParams ?: return
         val desiredBottom = when {
             isDrawerOpen -> dp(395)
+            isEndCreditsVisible -> dp(315)
             isHudVisible -> dp(138)
             else -> dp(38)
         }
@@ -1993,7 +2588,6 @@ class NativeTvPlayerOverlay(
     private fun refreshHudStyles() {
         val playing = exoPlayer?.isPlaying == true
 
-        // Style timeline focus state
         scrubHintView.visibility = if (isTimelineFocused) View.VISIBLE else View.GONE
         progressThumb.visibility = if (isTimelineFocused) View.VISIBLE else View.INVISIBLE
         val trackHeight = if (isTimelineFocused) dp(12) else dp(8)
@@ -2017,7 +2611,6 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // Style HUD action buttons
         hudActions.forEachIndexed { idx, action ->
             val btn = action.button
             when (action.id) {
@@ -2056,6 +2649,10 @@ class NativeTvPlayerOverlay(
     private fun updateClockAndSubtitles() {
         val player = exoPlayer ?: return
         val realPosMs = player.currentPosition.coerceAtLeast(0L)
+        if (realPosMs > 1000L) {
+            lastKnownPositionMs = realPosMs
+        }
+        val realPosSec = (realPosMs / 1000L).toInt()
         val durMs = player.duration.coerceAtLeast(0L)
         val displayPosMs = if (isTimelineFocused && scrubPreviewMs >= 0L) scrubPreviewMs else realPosMs
 
@@ -2083,23 +2680,57 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // Auto-trigger or dismiss "Siguiente episodio en 10s" near end of Series/Anime episodes
+        // 1. Auto-show/hide "⏭ Saltar Intro (OK)" pill during detected intro window
+        val inIntroWindow = introStartSec >= 0 &&
+            introEndSec > introStartSec + 5 &&
+            !introDismissedForCurrent &&
+            !isDrawerOpen &&
+            !isSettingsOpen &&
+            !isEndCreditsVisible &&
+            realPosSec in introStartSec..(introEndSec - 2)
+        if (inIntroWindow && !isSkipIntroVisible) {
+            showSkipIntroButton()
+        } else if (!inIntroWindow && isSkipIntroVisible) {
+            hideSkipIntroButton(markDismissed = false)
+        }
+
+        // 2. Series/Anime: Auto-trigger "Siguiente episodio en 10s" near end of episode
         if (isSeriesContent && durMs >= 120_000L) {
             val remainingMs = durMs - realPosMs
+            val creditsTrigger = creditsStartSec > 120 && realPosSec >= creditsStartSec && remainingMs <= 120_000L
             if (
                 !nextEpisodeDismissedForCurrent &&
                 !isNextEpisodePromptVisible &&
                 !isDrawerOpen &&
                 !isSettingsOpen &&
                 player.isPlaying &&
-                remainingMs in 1L..12_000L &&
+                (remainingMs in 1L..12_000L || creditsTrigger) &&
                 findNextEpisodeTarget() != null
             ) {
-                val secsLeft = (remainingMs / 1000L).toInt().coerceIn(5, 10)
+                val secsLeft = if (creditsTrigger) 10 else (remainingMs / 1000L).toInt().coerceIn(5, 10)
                 showNextEpisodePrompt(initialSeconds = secsLeft)
-            } else if (isNextEpisodePromptVisible && remainingMs > 25_000L) {
-                // User rewound back into the episode -> hide prompt cleanly
+            } else if (isNextEpisodePromptVisible && remainingMs > 25_000L && !creditsTrigger) {
                 hideNextEpisodePrompt(markDismissed = false)
+            }
+        }
+
+        // 3. Movies: Auto-trigger "A continuación · Películas similares" during end credits
+        if (!isSeriesContent && endCreditMovies.isNotEmpty() && durMs >= 300_000L) {
+            val remainingMs = durMs - realPosMs
+            val atCredits = (creditsStartSec > 180 && realPosSec >= creditsStartSec) ||
+                (remainingMs in 1L..90_000L)
+            if (
+                atCredits &&
+                !endCreditsDismissedForCurrent &&
+                !isEndCreditsVisible &&
+                !isDrawerOpen &&
+                !isSettingsOpen &&
+                !isHudVisible &&
+                player.isPlaying
+            ) {
+                showEndCreditsPanel()
+            } else if (isEndCreditsVisible && !atCredits && remainingMs > 120_000L) {
+                hideEndCreditsPanel(markDismissed = false)
             }
         }
 

@@ -35,6 +35,7 @@ import {
 } from '../utils/i18n';
 import { LocalUserProfile, PROFILE_AVATAR_STYLES } from '../utils/profiles';
 import { AppPackagingView } from './AppPackagingView';
+import { ApkAutoUpdateCard } from './ApkAutoUpdateCard';
 import { CloudUserSummary, DeviceSyncView } from './DeviceSyncView';
 import { DomainManagerView } from './DomainManagerView';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -500,6 +501,9 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             })}
           </div>
         </section>
+
+        {/* Block 4B: Actualizador Automático APK desde GitHub Releases (solo visible dentro de APK v1.0.14+) */}
+        <ApkAutoUpdateCard compact />
 
         {/* Block 5: Registro de Cambios (Progreso de Versiones) */}
         <section
@@ -1094,7 +1098,12 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
       )}
 
       {/* SUB-TAB 2B: MOBILE PWA & ANDROID / FIRE TV STICK APK PACKAGING */}
-      {subTab === 'app' && <AppPackagingView />}
+      {subTab === 'app' && (
+        <div className="flex flex-col gap-6">
+          <ApkAutoUpdateCard />
+          <AppPackagingView />
+        </div>
+      )}
 
       {/* SUB-TAB 3: EL SITIO DOMAINS, ANTI-AD & BACKUP SOURCES */}
       {subTab === 'domains' && (

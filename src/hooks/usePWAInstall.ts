@@ -5,7 +5,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export const WEB_APP_VERSION = '1.0.13';
+export const WEB_APP_VERSION = '1.0.14';
 
 export interface NativeAndroidBridgeInfo {
   isNativeApp: boolean;
@@ -23,13 +23,18 @@ declare global {
       isFireTv?: () => boolean;
       getAppVersion?: () => string;
       getVersionCode?: () => number;
+      getGithubRepo?: () => string;
       openServerUrlDialog?: () => void;
       tapViewportPoint?: (xRatio: number, yRatio: number) => void;
       setTvPlayerOpen?: (open: boolean) => void;
       setTvPlayerMeta?: (title: string, startSeconds: number) => void;
       setTvSeriesData?: (isSeries: boolean, season: number, episode: number, seasonsJson: string) => void;
+      setTvSkipSegments?: (introStartSec: number, introEndSec: number, creditsStartSec: number) => void;
+      setTvEndCreditsSimilars?: (similarsJson: string) => void;
       resetNativePlayerSession?: () => void;
       onNativeSubtitleVtt?: (vttText: string) => void;
+      checkForAppUpdate?: () => void;
+      downloadAndInstallUpdate?: (downloadUrl: string) => void;
       hideKeyboard?: () => void;
     };
   }
