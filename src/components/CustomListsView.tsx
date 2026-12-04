@@ -493,7 +493,11 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
 
       {/* Filtered Cards Grid */}
       {filteredItems.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div
+          data-tv-row-section="true"
+          data-tv-row-group="true"
+          className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
+        >
           {filteredItems.map(item => {
             const prog = watchProgress[item.imdbId];
             return (
@@ -506,10 +510,10 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                     : onPlayMedia(item, prog?.season, prog?.episode)
                 }
                 onLongPress={() => onOpenQuickActions(item)}
-                className="group bg-[#11141E] border border-slate-800/90 hover:border-amber-400/60 rounded-2xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+                className="group bg-[#11141E] border border-slate-800/90 hover:border-amber-400/60 rounded-xl overflow-hidden flex flex-col justify-between transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
               >
                 <div className="relative">
-                  <MediaPoster item={item} aspectClass="aspect-[3/4]" />
+                  <MediaPoster item={item} aspectClass="aspect-[2/3]" />
                   <button
                     type="button"
                     onClick={e => {
@@ -518,9 +522,9 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                     }}
                     title="Agregar o quitar de listas"
                     aria-label={`Opciones de lista para ${item.title}`}
-                    className="absolute top-2.5 right-2.5 z-10 w-9 h-9 rounded-full bg-black/75 hover:bg-black text-slate-100 border border-white/15 flex items-center justify-center backdrop-blur-xs"
+                    className="absolute top-2 right-2 z-10 w-8 h-8 rounded-full bg-black/75 hover:bg-black text-slate-100 border border-white/15 flex items-center justify-center backdrop-blur-xs"
                   >
-                    <MoreVertical className="w-4 h-4 text-amber-400" />
+                    <MoreVertical className="w-3.5 h-3.5 text-amber-400" />
                   </button>
                   {prog && prog.progressPercent > 0 && (
                     <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-slate-900">
@@ -532,11 +536,10 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                   )}
                 </div>
 
-                <div className="p-4 flex flex-col gap-3 flex-1 justify-between">
+                <div className="p-2.5 sm:p-3 flex flex-col gap-2 flex-1 justify-between">
                   <div>
-                    {/* Zero-Pill Unboxed Metadata Line */}
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                      <span className="text-amber-400 font-semibold">{item.imdbRating} IMDb</span>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono tabular-nums">
+                      <span className="text-amber-400 font-semibold">{item.imdbRating}</span>
                       <span aria-hidden="true">·</span>
                       <span>{item.year}</span>
                       {prog?.type === 'series' && prog.season && prog.episode && (
@@ -548,29 +551,27 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                         </>
                       )}
                     </div>
-                    <h4 className="font-display text-base font-bold text-slate-100 mt-1 line-clamp-1">
+                    <h4 className="font-display text-sm font-bold text-slate-100 mt-0.5 line-clamp-1">
                       {item.title}
                     </h4>
-                    <p className="text-xs text-slate-400 mt-1 line-clamp-2 leading-relaxed">
-                      {isContinueWatchingActive && prog?.deviceLabel
-                        ? `${prog.deviceLabel} · ${prog.progressPercent}% completado`
-                        : item.synopsis}
-                    </p>
+                    {isContinueWatchingActive && prog?.deviceLabel && (
+                      <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
+                        {prog.progressPercent}% completado
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+                  <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80">
                     <button
                       type="button"
                       onClick={e => {
                         e.stopPropagation();
                         onPlayMedia(item, prog?.season, prog?.episode);
                       }}
-                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      className="flex-1 min-h-[36px] px-2 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>
-                        {prog ? `Continuar (${prog.progressPercent}%)` : 'Reproducir'}
-                      </span>
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{prog ? `${prog.progressPercent}%` : 'Ver'}</span>
                     </button>
 
                     {isContinueWatchingActive ? (
@@ -582,9 +583,9 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                         }}
                         title="Quitar de Continuar Viendo"
                         aria-label={`Quitar ${item.title} de Continuar Viendo`}
-                        className="min-h-[42px] min-w-[42px] rounded-xl bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
+                        className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     ) : (
                       activeList && (
@@ -596,9 +597,9 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                           }}
                           title="Quitar de esta lista"
                           aria-label={`Quitar ${item.title} de ${activeList.name}`}
-                          className="min-h-[42px] min-w-[42px] rounded-xl bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
+                          className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 text-slate-400 hover:text-rose-200 flex items-center justify-center transition-colors shrink-0"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )
                     )}

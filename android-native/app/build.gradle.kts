@@ -25,8 +25,8 @@ android {
         applicationId = "com.cinestream.vault"
         minSdk = 22 // Compatible con Android 5.1+ y todos los Amazon Fire TV Stick (Lite, HD, 4K, 4K Max)
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0.10"
+        versionCode = 12
+        versionName = "1.0.11"
 
         buildConfigField("String", "APP_BASE_URL", "\"${appUrlProp.trim().trimEnd('/')}\"")
     }
@@ -82,4 +82,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
 }

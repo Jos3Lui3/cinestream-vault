@@ -9,11 +9,23 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.11',
+    versionCode: 12,
+    date: 'Dic 2026',
+    title: 'Reproductor nativo ExoPlayer en Fire TV (cero pantallas negras) y pósteres uniformes en Mi Lista',
+    isCurrent: true,
+    highlights: [
+      'Nuevo motor de reproducción 100% nativo en Fire TV (Android Media3 ExoPlayer por hardware): en lugar de depender del WebView de Fire OS para dibujar el video, La App captura el flujo directo y lo reproduce en una superficie de hardware nativa de Android, eliminando por completo las pantallas negras con audio, los recortes a mitad de pantalla y los menús atascados de El Sitio.',
+      'Control remoto nativo en Fire TV durante la reproducción: OK pausa/reanuda, Izquierda/Derecha adelantan o retroceden 10s, Arriba/Abajo abren la barra limpia de La App con subtítulos en español, cambio de servidor y salida con guardado automático de progreso en la nube.',
+      'Subtítulos en español sincronizados automáticamente sobre el reproductor nativo con botón de encendido/apagado rápido.',
+      'Tamaño de pósteres corregido en «Mi Lista»: ahora usa la misma proporción y cuadrícula uniforme que Inicio, Películas, Series, Anime y Sagas.',
+    ],
+  },
+  {
     version: '1.0.10',
     versionCode: 11,
     date: 'Dic 2026',
     title: 'Video sin recortes, fin de pantallas negras y controles auto-ocultables en Fire TV',
-    isCurrent: true,
     highlights: [
       'Fin del recorte a mitad de pantalla y del video que se achicaba al mover el cursor: las capas ocultas del reproductor ahora se desmontan por completo y el desplazamiento del fondo se bloquea durante la reproducción.',
       'Protección contra pantalla negra con audio y subtítulos en Fire TV: el motor fuerza códec H.264 acelerado por hardware en lugar de pistas AV1/VP9/HEVC incompatibles con WebView.',

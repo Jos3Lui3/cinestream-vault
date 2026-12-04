@@ -63,10 +63,26 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var activePopupWebView: WebView? = null
+    private var nativeTvPlayer: NativeTvPlayerOverlay? = null
     private var lastBackPressMs: Long = 0L
     @Volatile
     private var isTvPlayerOpen: Boolean = false
+    @Volatile
+    private var hasLaunchedNativeForCurrentLoad: Boolean = false
+    @Volatile
+    private var nativeBypassedForCurrentLoad: Boolean = false
+    @Volatile
+    private var pendingNativeStartSeconds: Int = 0
+    @Volatile
+    private var pendingNativeTitle: String = ""
+    @Volatile
+    private var capturedStreamHost: String = ""
     private var menuKeyDownAtMs: Long = 0L
+
+    private val staticPlaylistPathRegex = Regex(
+        "^.*/pl/[a-z0-9_-]{30,}(?:/master\\.m3u8)?/?$",
+        setOf(RegexOption.IGNORE_CASE)
+    )
 
     private val isFireOrAndroidTv: Boolean by lazy {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -473,6 +489,63 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(webView)
         rootContainer.addView(authPopupContainer)
         rootContainer.addView(errorOverlay)
+
+        if (isFireOrAndroidTv) {
+            nativeTvPlayer = NativeTvPlayerOverlay(this, object : NativeTvPlayerOverlay.Callbacks {
+                override fun onProgressUpdate(currentSeconds: Int, durationSeconds: Int, isPlaying: Boolean) {
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-progress', { detail: { currentTime: $currentSeconds, duration: $durationSeconds, playing: ${if (isPlaying) "true" else "false"} } }));",
+                            null
+                        )
+                    }
+                }
+
+                override fun onRequestNextServer() {
+                    hasLaunchedNativeForCurrentLoad = false
+                    nativeBypassedForCurrentLoad = false
+                    capturedStreamHost = ""
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-next-server'));",
+                            null
+                        )
+                    }
+                }
+
+                override fun onRequestClosePlayer(finalSeconds: Int, durationSeconds: Int) {
+                    hasLaunchedNativeForCurrentLoad = false
+                    nativeBypassedForCurrentLoad = false
+                    capturedStreamHost = ""
+                    isTvPlayerOpen = false
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-closed', { detail: { currentTime: $finalSeconds, duration: $durationSeconds } }));",
+                            null
+                        )
+                    }
+                }
+
+                override fun onFallbackToWebView(reason: String) {
+                    nativeBypassedForCurrentLoad = true
+                    hasLaunchedNativeForCurrentLoad = false
+                    capturedStreamHost = ""
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-player-fallback'));",
+                            null
+                        )
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Usando modo reproductor web...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            })
+            rootContainer.addView(nativeTvPlayer!!.container)
+        }
+
         rootContainer.addView(fullscreenContainer)
         setContentView(rootContainer)
 
@@ -633,17 +706,42 @@ class MainActivity : AppCompatActivity() {
           var IS_TV = $isTvJs;
           try{ window.open = function(){ return null; }; }catch(e){}
 
-          // On Fire TV WebView, MSE streams using AV1/VP9/10-bit HEVC often play audio+subtitles with a 100% BLACK video frame.
-          // Reject those in MediaSource.isTypeSupported so Hls.js always picks hardware-accelerated 8-bit H.264 (avc1).
-          if(IS_TV && window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function'){
+          // On Fire TV, capture loaded WebVTT/SRT subtitles from El Sitio and relay to Native ExoPlayer
+          if(IS_TV && typeof window.fetch === 'function'){
             try{
-              var origIsSupported = window.MediaSource.isTypeSupported.bind(window.MediaSource);
-              window.MediaSource.isTypeSupported = function(mime){
-                var m = String(mime || '').toLowerCase();
-                if(m.indexOf('av01') !== -1 || m.indexOf('vp09') !== -1 || m.indexOf('vp9') !== -1 || m.indexOf('hvc1') !== -1 || m.indexOf('hev1') !== -1 || m.indexOf('dvh1') !== -1 || m.indexOf('dvhe') !== -1){
-                  return false;
+              var origFetch = window.fetch.bind(window);
+              var emitVtt = function(txt){
+                if(!txt || typeof txt !== 'string') return;
+                if(txt.indexOf('WEBVTT') !== -1 || /\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{2}:\d{2}/.test(txt)){
+                  try{ window.top.postMessage({ type: 'CS_NATIVE_VTT', vtt: txt }, '*'); }catch(e){}
                 }
-                return origIsSupported(mime);
+              };
+              window.fetch = function(input, init){
+                var reqUrl = '';
+                try{ reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : ''); }catch(e){}
+                var p = origFetch(input, init);
+                var lower = String(reqUrl || '').toLowerCase();
+                if(lower.indexOf('cache.php') !== -1 || lower.indexOf('.vtt') !== -1 || lower.indexOf('.srt') !== -1 || lower.indexOf('wyzie') !== -1 || lower.indexOf('sub') !== -1){
+                  p.then(function(resp){
+                    try{
+                      if(!resp || !resp.ok) return;
+                      resp.clone().text().then(function(body){
+                        if(!body) return;
+                        if(body.trim().charAt(0) === '{'){
+                          try{
+                            var j = JSON.parse(body);
+                            if(typeof j.vtt === 'string') emitVtt(j.vtt);
+                            else if(typeof j.content === 'string') emitVtt(j.content);
+                            else if(typeof j.subtitle === 'string') emitVtt(j.subtitle);
+                          }catch(e){}
+                        } else {
+                          emitVtt(body);
+                        }
+                      }).catch(function(){});
+                    }catch(e){}
+                  }).catch(function(){});
+                }
+                return p;
               };
             }catch(e){}
           }
@@ -744,6 +842,34 @@ class MainActivity : AppCompatActivity() {
                 var frames = document.querySelectorAll('iframe');
                 for(var i=0;i<frames.length;i++){
                   try{ frames[i].contentWindow.postMessage(d, '*'); }catch(e){}
+                }
+              } else if(d.action === 'cs_pause_webview_video'){
+                window.__csNativeMuted = true;
+                var vPause = document.getElementById('video') || document.querySelector('video');
+                if(vPause){
+                  try{ vPause.muted = true; vPause.volume = 0; vPause.pause(); }catch(e){}
+                  if(!vPause.__csMuteBound){
+                    vPause.__csMuteBound = true;
+                    vPause.addEventListener('play', function(){
+                      if(window.__csNativeMuted){
+                        try{ vPause.muted = true; vPause.volume = 0; vPause.pause(); }catch(e){}
+                      }
+                    }, true);
+                  }
+                }
+                var pFrames = document.querySelectorAll('iframe');
+                for(var k=0;k<pFrames.length;k++){
+                  try{ pFrames[k].contentWindow.postMessage(d, '*'); }catch(e){}
+                }
+              } else if(d.action === 'cs_resume_webview_video'){
+                window.__csNativeMuted = false;
+                var vRes = document.getElementById('video') || document.querySelector('video');
+                if(vRes){
+                  try{ vRes.muted = false; vRes.volume = 1; vRes.play(); }catch(e){}
+                }
+                var rFrames = document.querySelectorAll('iframe');
+                for(var m=0;m<rFrames.length;m++){
+                  try{ rFrames[m].contentWindow.postMessage(d, '*'); }catch(e){}
                 }
               } else if(d.action === 'cs_native_fs'){
                 if(tryEnterFs()){
@@ -952,7 +1078,6 @@ class MainActivity : AppCompatActivity() {
         settings.displayZoomControls = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         // Always derive User-Agent from the device's OWN native Android WebView UA (removing only "; wv)" and "Version/4.0 ").
         // Spoofing Desktop Linux Chrome 131 on Fire TV breaks Fire OS hardware video decoding (black video with audio/subtitles).
@@ -979,6 +1104,89 @@ class MainActivity : AppCompatActivity() {
                 val pathLower = uri.path?.lowercase() ?: ""
                 val fetchDest = getHeaderIgnoreCase(req.requestHeaders, "Sec-Fetch-Dest").lowercase()
                 val acceptHeader = getHeaderIgnoreCase(req.requestHeaders, "Accept").lowercase()
+
+                // FIRE TV NATIVE EXOPLAYER INTERCEPTOR:
+                // Capture the first live HLS playlist (.m3u8 or static /pl/ master) from El Sitio and hand it off
+                // directly to NativeTvPlayerOverlay (Media3 ExoPlayer hardware SurfaceView) — eliminating Fire OS
+                // WebView's black-video and half-screen cropping bugs completely!
+                if (isFireOrAndroidTv && isTvPlayerOpen) {
+                    val isSubtitleOrMeta = pathLower.endsWith(".vtt") ||
+                        pathLower.endsWith(".srt") ||
+                        pathLower.contains("cache.php") ||
+                        pathLower.contains("sub")
+                    if (
+                        !isSubtitleOrMeta &&
+                        nativeTvPlayer?.isVisible == true &&
+                        capturedStreamHost.isNotEmpty() &&
+                        host.equals(capturedStreamHost, ignoreCase = true) &&
+                        (pathLower.endsWith(".ts") ||
+                            pathLower.endsWith(".m4s") ||
+                            pathLower.endsWith(".aac") ||
+                            pathLower.contains("/seg") ||
+                            pathLower.contains("/chunk"))
+                    ) {
+                        // Silence redundant WebView segment downloads while Native ExoPlayer is playing
+                        return WebResourceResponse(
+                            "application/octet-stream",
+                            "utf-8",
+                            204,
+                            "Native ExoPlayer Active",
+                            mapOf("Access-Control-Allow-Origin" to "*"),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+
+                    val looksLikeHlsPlaylist = !isSubtitleOrMeta &&
+                        (fullUrl.contains(".m3u8") ||
+                            acceptHeader.contains("mpegurl") ||
+                            staticPlaylistPathRegex.matches(pathLower)) &&
+                        !pathLower.endsWith(".ts") &&
+                        !pathLower.endsWith(".m4s") &&
+                        !pathLower.endsWith(".js") &&
+                        !pathLower.endsWith(".css") &&
+                        !pathLower.endsWith(".png") &&
+                        !pathLower.endsWith(".jpg") &&
+                        fetchDest != "document" &&
+                        fetchDest != "iframe" &&
+                        fetchDest != "script" &&
+                        fetchDest != "style" &&
+                        fetchDest != "image"
+
+                    if (looksLikeHlsPlaylist && !hasLaunchedNativeForCurrentLoad && !nativeBypassedForCurrentLoad) {
+                        hasLaunchedNativeForCurrentLoad = true
+                        capturedStreamHost = host
+                        val streamUrl = uri.toString()
+                        val referer = getHeaderIgnoreCase(req.requestHeaders, "Referer")
+                        val origin = getHeaderIgnoreCase(req.requestHeaders, "Origin")
+                        val reqUa = getHeaderIgnoreCase(req.requestHeaders, "User-Agent")
+                        val cookie = CookieManager.getInstance().getCookie(streamUrl) ?: ""
+                        val castTok = uri.getQueryParameter("cast_token") ?: ""
+                        val stdTok = uri.getQueryParameter("token") ?: ""
+                        val tokenName = if (castTok.isNotEmpty()) "cast_token" else "token"
+                        val tokenValue = castTok.ifEmpty { stdTok }
+                        val streamOrigin = "${uri.scheme ?: "https"}://${uri.authority ?: host}"
+
+                        runOnUiThread {
+                            if (!isTvPlayerOpen) return@runOnUiThread
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('cinestream:native-player-started'));",
+                                null
+                            )
+                            nativeTvPlayer?.setMetadata(pendingNativeTitle)
+                            nativeTvPlayer?.playStream(
+                                streamUrl = streamUrl,
+                                referer = referer,
+                                origin = origin,
+                                userAgent = reqUa.ifEmpty { webView.settings.userAgentString },
+                                cookie = cookie,
+                                tokenName = tokenName,
+                                tokenValue = tokenValue,
+                                streamOrigin = streamOrigin,
+                                startPositionSeconds = pendingNativeStartSeconds
+                            )
+                        }
+                    }
+                }
 
                 // Never interfere with actual video/audio/subtitle streams or HLS/DASH chunks (even with disguised extensions)
                 if (
@@ -1390,6 +1598,11 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (nativeTvPlayer?.isVisible == true) {
+                    val backEvent = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
+                    nativeTvPlayer?.handleKeyEvent(backEvent)
+                    return
+                }
                 if (customView != null) {
                     exitCustomFullscreen()
                     return
@@ -1477,6 +1690,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (nativeTvPlayer?.isVisible == true) {
+            if (nativeTvPlayer!!.handleKeyEvent(event)) {
+                return true
+            }
+        }
+
         val code = event.keyCode
 
         // Physical Fire Stick Remote media buttons (Play/Pause, Rewind, Fast-Forward)
@@ -1685,6 +1904,41 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setTvPlayerOpen(open: Boolean) {
             isTvPlayerOpen = open
+            if (open) {
+                hasLaunchedNativeForCurrentLoad = false
+                nativeBypassedForCurrentLoad = false
+                capturedStreamHost = ""
+            } else {
+                hasLaunchedNativeForCurrentLoad = false
+                nativeBypassedForCurrentLoad = false
+                capturedStreamHost = ""
+                nativeTvPlayer?.stopAndHide(clearSubtitles = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun setTvPlayerMeta(title: String, startSeconds: Int) {
+            pendingNativeTitle = title
+            pendingNativeStartSeconds = startSeconds.coerceAtLeast(0)
+            hasLaunchedNativeForCurrentLoad = false
+            nativeBypassedForCurrentLoad = false
+            capturedStreamHost = ""
+            nativeTvPlayer?.setMetadata(title)
+        }
+
+        @JavascriptInterface
+        fun resetNativePlayerSession() {
+            hasLaunchedNativeForCurrentLoad = false
+            nativeBypassedForCurrentLoad = false
+            capturedStreamHost = ""
+            nativeTvPlayer?.stopAndHide(clearSubtitles = true)
+        }
+
+        @JavascriptInterface
+        fun onNativeSubtitleVtt(vttText: String) {
+            if (vttText.isNotBlank()) {
+                nativeTvPlayer?.updateSubtitlesFromVtt(vttText)
+            }
         }
 
         @JavascriptInterface
@@ -1718,7 +1972,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        nativeTvPlayer?.stopAndHide(clearSubtitles = false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        nativeTvPlayer?.stopAndHide(clearSubtitles = true)
         closeAuthPopup()
         webView.destroy()
         super.onDestroy()

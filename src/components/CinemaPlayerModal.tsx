@@ -893,13 +893,113 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   };
 
   // Notify native Android / Fire TV APK that the player is open so popup ads are 100% blocked
-  // (and on Fire TV, D-pad stays on the TV HUD instead of getting trapped in iframe controls)
+  // and Fire TV's Native Media3 ExoPlayer can take over HLS playback seamlessly
   useEffect(() => {
     window.CineStreamNative?.setTvPlayerOpen?.(true);
     return () => {
       window.CineStreamNative?.setTvPlayerOpen?.(false);
     };
   }, []);
+
+  // Sync current title + resume timestamp into Native Fire TV ExoPlayer whenever content or mirror changes
+  useEffect(() => {
+    if (!isTvMode) return;
+    const displayTitle =
+      item.type === 'series' ? `${item.title} · T${season}:E${episode}` : item.title;
+    window.CineStreamNative?.setTvPlayerMeta?.(
+      displayTitle,
+      Math.max(0, Math.round(resumeStartAt || 0))
+    );
+  }, [isTvMode, item.title, item.type, season, episode, embedUrl, iframeKey, resumeStartAt]);
+
+  // Bridge Native Fire TV ExoPlayer events (started, progress, next server, closed, fallback) & VTT subtitles
+  const nativeBridgeCallbacksRef = useRef({
+    onStarted: () => {},
+    onProgress: (_cur: number, _dur: number, _playing: boolean) => {},
+    onNextServer: () => {},
+    onClosed: (_cur: number, _dur: number) => {},
+    onFallback: () => {}
+  });
+
+  nativeBridgeCallbacksRef.current = {
+    onStarted: () => {
+      sendVidSrcCommand('cs_pause_webview_video');
+      window.setTimeout(() => sendVidSrcCommand('cs_pause_webview_video'), 700);
+      window.setTimeout(() => sendVidSrcCommand('cs_pause_webview_video'), 1800);
+    },
+    onProgress: (cur: number, dur: number, playing: boolean) => {
+      if (cur > 0) {
+        setElapsedSeconds(cur);
+        setSubClockSeconds(cur);
+      }
+      if (dur > 60) {
+        setDurationSeconds(dur);
+      }
+      setLivePlayerStatus(playing ? 'playing' : 'paused');
+      if (cur >= 5) {
+        persistCurrentProgress(cur, season, episode, dur > 60 ? dur : durationSeconds);
+      }
+    },
+    onNextServer: () => {
+      handleCycleNextMirror();
+    },
+    onClosed: (cur: number, dur: number) => {
+      if (cur >= 5) {
+        persistCurrentProgress(cur, season, episode, dur > 60 ? dur : durationSeconds);
+      } else {
+        persistCurrentProgress();
+      }
+      onClose();
+    },
+    onFallback: () => {
+      sendVidSrcCommand('cs_resume_webview_video');
+      revealTvHud();
+    }
+  };
+
+  useEffect(() => {
+    if (!isTvMode) return;
+    const onNativeStarted = () => nativeBridgeCallbacksRef.current.onStarted();
+    const onNativeProgress = (e: Event) => {
+      const detail = (e as CustomEvent<{ currentTime?: number; duration?: number; playing?: boolean }>).detail;
+      if (!detail) return;
+      nativeBridgeCallbacksRef.current.onProgress(
+        Number(detail.currentTime || 0),
+        Number(detail.duration || 0),
+        Boolean(detail.playing)
+      );
+    };
+    const onNativeNextServer = () => nativeBridgeCallbacksRef.current.onNextServer();
+    const onNativeClosed = (e: Event) => {
+      const detail = (e as CustomEvent<{ currentTime?: number; duration?: number }>).detail;
+      nativeBridgeCallbacksRef.current.onClosed(
+        Number(detail?.currentTime || 0),
+        Number(detail?.duration || 0)
+      );
+    };
+    const onNativeFallback = () => nativeBridgeCallbacksRef.current.onFallback();
+    const onVttMessage = (ev: MessageEvent) => {
+      const data = ev.data;
+      if (data && typeof data === 'object' && data.type === 'CS_NATIVE_VTT' && typeof data.vtt === 'string') {
+        window.CineStreamNative?.onNativeSubtitleVtt?.(data.vtt);
+      }
+    };
+
+    window.addEventListener('cinestream:native-player-started', onNativeStarted);
+    window.addEventListener('cinestream:native-player-progress', onNativeProgress);
+    window.addEventListener('cinestream:native-player-next-server', onNativeNextServer);
+    window.addEventListener('cinestream:native-player-closed', onNativeClosed);
+    window.addEventListener('cinestream:native-player-fallback', onNativeFallback);
+    window.addEventListener('message', onVttMessage);
+    return () => {
+      window.removeEventListener('cinestream:native-player-started', onNativeStarted);
+      window.removeEventListener('cinestream:native-player-progress', onNativeProgress);
+      window.removeEventListener('cinestream:native-player-next-server', onNativeNextServer);
+      window.removeEventListener('cinestream:native-player-closed', onNativeClosed);
+      window.removeEventListener('cinestream:native-player-fallback', onNativeFallback);
+      window.removeEventListener('message', onVttMessage);
+    };
+  }, [isTvMode]);
 
   // Wire physical Fire TV Stick remote media buttons (Play/Pause, Rewind, Fast-Forward) directly to Mando Directo
   const tvMediaHandlersRef = useRef<{
