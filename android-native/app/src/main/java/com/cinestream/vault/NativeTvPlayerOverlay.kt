@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -18,10 +19,12 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -39,9 +42,12 @@ import java.util.Locale
 /**
  * 100% Native Android Hardware SurfaceView Cinema Player (Media3 ExoPlayer) for Amazon Fire TV.
  *
- * Features:
+ * Features (v1.0.13):
  * - High-bitrate initial bandwidth estimate (25 Mbps) so HLS starts on maximum HD quality immediately
  * - Interactive D-pad timeline scrubbing (press UP from controls to move freely anywhere on the bar)
+ * - Sleek right-side "Ajustes" panel (Real HLS Quality tracks, Playback Speed, Aspect Ratio / Fill / Zoom,
+ *   Hardware Audio+ Volume Booster via LoudnessEnhancer, Night Mode Dimmer, Live Subtitle Size & Sync Offset)
+ * - Automatic "Siguiente episodio en 10s" floating countdown card for Series & Anime
  * - Native Series Season & Episode picker drawer + instant "Siguiente" episode button
  * - Crisp live WebVTT/SRT Spanish subtitles synced to ExoPlayer clock with 1-click toggle
  * - Native Fire TV D-pad remote control + automatic cloud progress sync
@@ -76,6 +82,31 @@ class NativeTvPlayerOverlay(
         val button: TextView
     )
 
+    private data class SettingsRowViews(
+        val id: String,
+        val container: LinearLayout,
+        val labelView: TextView,
+        val valueView: TextView
+    )
+
+    companion object {
+        private const val PREFS_NAME = "cinestream_native_player_prefs"
+        private const val PREF_ASPECT_MODE = "aspect_mode"
+        private const val PREF_AUDIO_BOOST = "audio_boost_level"
+        private const val PREF_NIGHT_DIM = "night_dim_level"
+        private const val PREF_SUBTITLE_SIZE = "subtitle_size_level"
+
+        private const val QUALITY_AUTO_MAX = -1
+        private const val QUALITY_AUTO_ADAPTIVE = 0
+
+        private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        private val AUDIO_BOOST_MB = intArrayOf(0, 400, 800, 1200)
+        private val NIGHT_DIM_ALPHAS = floatArrayOf(0f, 0.20f, 0.40f, 0.60f)
+        private val SUBTITLE_SIZE_SP = floatArrayOf(18f, 22f, 28f)
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     val container: FrameLayout = FrameLayout(context).apply {
         setBackgroundColor(Color.BLACK)
         visibility = View.GONE
@@ -98,6 +129,19 @@ class NativeTvPlayerOverlay(
         )
     }
 
+    // Non-interactive Night Mode brightness dimmer placed directly above video and below subtitles/HUD
+    private val nightDimOverlay: View = View(context).apply {
+        setBackgroundColor(Color.BLACK)
+        alpha = 0f
+        visibility = View.GONE
+        isClickable = false
+        isFocusable = false
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+    }
+
     private val loadingOverlay: LinearLayout
     private val loadingLabel: TextView
     private val subtitleView: TextView
@@ -112,6 +156,13 @@ class NativeTvPlayerOverlay(
     private val progressThumb: View
     private val buttonRow: LinearLayout
 
+    // Floating "Siguiente episodio en 10s" card for Series & Anime
+    private val nextEpisodeCard: LinearLayout
+    private val nextEpisodeCountdownLabel: TextView
+    private val nextEpisodeTitleLabel: TextView
+    private val nextEpisodePlayBtn: TextView
+    private val nextEpisodeCancelBtn: TextView
+
     // Native Series Episodes Drawer
     private val episodesDrawer: LinearLayout
     private val drawerHeaderTitle: TextView
@@ -120,23 +171,47 @@ class NativeTvPlayerOverlay(
     private val drawerEpisodeScroll: ScrollView
     private val drawerEpisodeList: LinearLayout
 
+    // Sleek Right-Side Settings Panel (Quality, Speed, Aspect, Audio+, Night, Subtitles)
+    private val settingsPanel: LinearLayout
+    private val settingsScrollView: ScrollView
+    private val settingsRowsContainer: LinearLayout
+    private val settingsRows: MutableList<SettingsRowViews> = mutableListOf()
+
     private val hudActions: MutableList<HudAction> = mutableListOf()
     private val seasonButtons: MutableList<Pair<Int, TextView>> = mutableListOf()
     private val episodeButtons: MutableList<Pair<Int, TextView>> = mutableListOf()
 
     private var exoPlayer: ExoPlayer? = null
     private var trackSelector: DefaultTrackSelector? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+
     private var currentTitle: String = ""
     private var currentResolutionText: String = "HD Nativo"
-    private var qualityMode: String = "max" // "max" | "720" | "auto"
+
+    // Playback & Settings state
+    private var availableVideoHeights: List<Int> = emptyList()
+    private var selectedQualityHeight: Int = QUALITY_AUTO_MAX
+    private var playbackSpeed: Float = 1.0f
+    private var aspectMode: Int = prefs.getInt(PREF_ASPECT_MODE, 0).coerceIn(0, 2)
+    private var audioBoostLevel: Int = prefs.getInt(PREF_AUDIO_BOOST, 0).coerceIn(0, 3)
+    private var nightDimLevel: Int = prefs.getInt(PREF_NIGHT_DIM, 0).coerceIn(0, 3)
     private var subtitlesEnabled: Boolean = true
+    private var subtitleSizeLevel: Int = prefs.getInt(PREF_SUBTITLE_SIZE, 1).coerceIn(0, 2)
+    private var subtitleOffsetMs: Long = 0L
     private var subtitleCues: List<SubtitleCue> = emptyList()
 
-    // Series metadata for native episode selector
+    // Series metadata for native episode selector & auto-next countdown
     private var isSeriesContent: Boolean = false
     private var currentSeason: Int = 1
     private var currentEpisode: Int = 1
     private var seasonsMap: MutableMap<Int, List<EpisodeEntry>> = linkedMapOf()
+
+    // Next Episode 10s countdown state
+    private var isNextEpisodePromptVisible: Boolean = false
+    private var nextEpisodeDismissedForCurrent: Boolean = false
+    private var nextEpisodeCountdownSec: Int = 10
+    private var nextEpisodeFocusedBtn: Int = 0 // 0 = Play now, 1 = Cancel
 
     // HUD focus state: buttons row vs timeline scrub bar
     private var focusedHudIndex: Int = 1
@@ -151,12 +226,16 @@ class NativeTvPlayerOverlay(
     private var drawerFocusedSeasonIdx: Int = 0
     private var drawerFocusedEpisodeIdx: Int = 0
 
+    // Settings panel focus state
+    private var isSettingsOpen: Boolean = false
+    private var focusedSettingsIndex: Int = 0
+
     private var isActiveSession: Boolean = false
     private var hasRenderedFirstFrame: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideHudRunnable = Runnable {
-        if (!isDrawerOpen) {
+        if (!isDrawerOpen && !isSettingsOpen) {
             isTimelineFocused = false
             scrubPreviewMs = -1L
             setHudVisible(false)
@@ -176,12 +255,26 @@ class NativeTvPlayerOverlay(
             mainHandler.postDelayed(this, 5000L)
         }
     }
+    private val nextEpisodeCountdownRunnable = object : Runnable {
+        override fun run() {
+            if (!isActiveSession || !isNextEpisodePromptVisible) return
+            nextEpisodeCountdownSec--
+            if (nextEpisodeCountdownSec <= 0) {
+                hideNextEpisodePrompt(markDismissed = false)
+                triggerNextEpisode()
+                return
+            }
+            updateNextEpisodePromptUi()
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
 
     val isVisible: Boolean
         get() = isActiveSession && container.visibility == View.VISIBLE
 
     init {
         container.addView(playerView)
+        container.addView(nightDimOverlay)
 
         // Centered loading indicator
         loadingLabel = TextView(context).apply {
@@ -210,7 +303,7 @@ class NativeTvPlayerOverlay(
         // Crisp Fire TV Subtitle Overlay
         subtitleView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, SUBTITLE_SIZE_SP[subtitleSizeLevel])
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setShadowLayer(4f, 0f, 2f, Color.BLACK)
@@ -380,6 +473,73 @@ class NativeTvPlayerOverlay(
         hudOverlay.addView(bottomBar)
         container.addView(hudOverlay)
 
+        // Floating Bottom-Right "Siguiente episodio en 10s" Card (Series & Anime)
+        nextEpisodeCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 11, 14, 23))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(2), Color.parseColor("#F59E0B"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                dp(360),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = dp(32)
+                bottomMargin = dp(36)
+            }
+        }
+        nextEpisodeCountdownLabel = TextView(context).apply {
+            text = "SIGUIENTE EPISODIO EN 10s"
+            setTextColor(Color.parseColor("#FBBF24"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(4))
+        }
+        nextEpisodeTitleLabel = TextView(context).apply {
+            text = "T1:E2 · Episodio 2"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            setPadding(0, 0, 0, dp(12))
+        }
+        val nextEpisodeBtnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        nextEpisodePlayBtn = createHudButton("▶ Reproducir ahora").apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+            setOnClickListener {
+                hideNextEpisodePrompt(markDismissed = false)
+                triggerNextEpisode()
+            }
+        }
+        nextEpisodeCancelBtn = createHudButton("✕ Cancelar").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(40)
+            ).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener {
+                hideNextEpisodePrompt(markDismissed = true)
+            }
+        }
+        nextEpisodeBtnRow.addView(nextEpisodePlayBtn)
+        nextEpisodeBtnRow.addView(nextEpisodeCancelBtn)
+        nextEpisodeCard.addView(nextEpisodeCountdownLabel)
+        nextEpisodeCard.addView(nextEpisodeTitleLabel)
+        nextEpisodeCard.addView(nextEpisodeBtnRow)
+        container.addView(nextEpisodeCard)
+
         // Native Series Episodes Drawer (rendered over video cleanly with D-pad focus)
         episodesDrawer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -441,6 +601,70 @@ class NativeTvPlayerOverlay(
         episodesDrawer.addView(drawerEpisodeScroll)
         container.addView(episodesDrawer)
 
+        // Sleek Right-Side Settings Panel (Quality, Speed, Image Format, Audio+, Night Mode, Subtitles)
+        settingsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(244, 13, 16, 26))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(85, 245, 158, 11))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                dp(380),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply {
+                rightMargin = dp(28)
+                topMargin = dp(24)
+                bottomMargin = dp(24)
+            }
+        }
+
+        val settingsHeaderTitle = TextView(context).apply {
+            text = "⚙ Ajustes del reproductor"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val settingsHeaderHint = TextView(context).apply {
+            text = "▲ ▼ elegir · ◀ ▶ / OK cambiar · Atrás cerrar"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(3), 0, dp(10))
+        }
+        val settingsDivider = View(context).apply {
+            setBackgroundColor(Color.argb(38, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        settingsPanel.addView(settingsHeaderTitle)
+        settingsPanel.addView(settingsHeaderHint)
+        settingsPanel.addView(settingsDivider)
+
+        settingsRowsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        settingsScrollView = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(settingsRowsContainer)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        settingsPanel.addView(settingsScrollView)
+        container.addView(settingsPanel)
+
+        buildSettingsRows()
+        applyAspectMode()
+        applyNightDimMode()
+        applySubtitleSize()
         rebuildHudButtons()
     }
 
@@ -520,8 +744,19 @@ class NativeTvPlayerOverlay(
             hasRenderedFirstFrame = false
             isDrawerOpen = false
             episodesDrawer.visibility = View.GONE
+            isSettingsOpen = false
+            settingsPanel.visibility = View.GONE
+            hideNextEpisodePrompt(markDismissed = false)
+            nextEpisodeDismissedForCurrent = false
             isTimelineFocused = false
             scrubPreviewMs = -1L
+
+            // Reset per-video transient settings while preserving user's saved aspect/audio+/night/sub-size
+            availableVideoHeights = emptyList()
+            selectedQualityHeight = QUALITY_AUTO_MAX
+            playbackSpeed = 1.0f
+            subtitleOffsetMs = 0L
+
             currentResolutionText = "Iniciando HD..."
             titleTextView.text = currentTitle.ifBlank { "Reproduciendo" }
             metaBadgeView.text = "Reproductor Nativo HD · Seleccionando máxima calidad..."
@@ -529,6 +764,10 @@ class NativeTvPlayerOverlay(
             loadingOverlay.visibility = View.VISIBLE
             container.visibility = View.VISIBLE
             container.requestFocus()
+            applyAspectMode()
+            applyNightDimMode()
+            applySubtitleSize()
+            refreshSettingsPanelStyles()
             rebuildHudButtons()
             setHudVisible(true)
 
@@ -575,7 +814,7 @@ class NativeTvPlayerOverlay(
             )
             val selector = DefaultTrackSelector(context, adaptiveFactory)
             trackSelector = selector
-            applyQualityModeToSelector()
+            applyQualitySelectionToSelector()
 
             val mediaSourceFactory = DefaultMediaSourceFactory(resolvingFactory)
             val player = ExoPlayer.Builder(context)
@@ -586,6 +825,10 @@ class NativeTvPlayerOverlay(
 
             exoPlayer = player
             playerView.player = player
+            player.setPlaybackSpeed(playbackSpeed)
+
+            currentAudioSessionId = player.audioSessionId
+            applyAudioBoost()
 
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -602,8 +845,14 @@ class NativeTvPlayerOverlay(
                         }
                         Player.STATE_ENDED -> {
                             loadingOverlay.visibility = View.GONE
-                            setHudVisible(true)
                             emitProgressNow()
+                            if (isSeriesContent && !nextEpisodeDismissedForCurrent && findNextEpisodeTarget() != null) {
+                                if (!isNextEpisodePromptVisible) {
+                                    showNextEpisodePrompt(initialSeconds = 10)
+                                }
+                            } else {
+                                setHudVisible(true)
+                            }
                         }
                         else -> Unit
                     }
@@ -628,7 +877,34 @@ class NativeTvPlayerOverlay(
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentResolutionText = "${videoSize.height}p HD"
-                        metaBadgeView.text = "$currentResolutionText · ▲ Barra de tiempo · ◀ ▶ buscar · OK pausar"
+                        updateMetaBadge()
+                    }
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    val heights = linkedSetOf<Int>()
+                    for (group in tracks.groups) {
+                        if (group.type == C.TRACK_TYPE_VIDEO) {
+                            for (i in 0 until group.length) {
+                                val h = group.getTrackFormat(i).height
+                                if (h >= 240) {
+                                    heights.add(h)
+                                }
+                            }
+                        }
+                    }
+                    val sorted = heights.sortedDescending()
+                    if (sorted != availableVideoHeights) {
+                        availableVideoHeights = sorted
+                        refreshSettingsPanelStyles()
+                    }
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (audioSessionId != currentAudioSessionId) {
+                        releaseLoudnessEnhancer()
+                        currentAudioSessionId = audioSessionId
+                        applyAudioBoost()
                     }
                 }
 
@@ -668,8 +944,11 @@ class NativeTvPlayerOverlay(
             isActiveSession = false
             hasRenderedFirstFrame = false
             isDrawerOpen = false
+            isSettingsOpen = false
             isTimelineFocused = false
             scrubPreviewMs = -1L
+            hideNextEpisodePrompt(markDismissed = false)
+            nextEpisodeDismissedForCurrent = false
             mainHandler.removeCallbacks(hideHudRunnable)
             mainHandler.removeCallbacks(tickerRunnable)
             mainHandler.removeCallbacks(progressSyncRunnable)
@@ -680,31 +959,443 @@ class NativeTvPlayerOverlay(
             subtitleView.visibility = View.GONE
             loadingOverlay.visibility = View.GONE
             episodesDrawer.visibility = View.GONE
+            settingsPanel.visibility = View.GONE
+            nextEpisodeCard.visibility = View.GONE
             hudOverlay.visibility = View.GONE
             isHudVisible = false
             container.visibility = View.GONE
         }
     }
 
-    private fun applyQualityModeToSelector() {
+    // =========================================================================
+    // SETTINGS PANEL (Quality, Speed, Aspect, Audio+, Night Mode, Subtitles)
+    // =========================================================================
+
+    private fun buildSettingsRows() {
+        settingsRowsContainer.removeAllViews()
+        settingsRows.clear()
+
+        val rowDefs = listOf(
+            "quality" to "Calidad de video",
+            "speed" to "Velocidad",
+            "aspect" to "Formato de imagen",
+            "audio_boost" to "Audio+ (Potenciador)",
+            "night_mode" to "Modo Noche (Brillo)",
+            "subs_toggle" to "Subtítulos",
+            "subs_size" to "Tamaño subtítulos",
+            "subs_sync" to "Desfase subtítulos"
+        )
+
+        rowDefs.forEachIndexed { idx, (id, title) ->
+            val rowBox = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = dp(6)
+                }
+                setOnClickListener {
+                    focusedSettingsIndex = idx
+                    adjustSettingsRow(id, 1)
+                }
+            }
+            val labelView = TextView(context).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val valueView = TextView(context).apply {
+                text = ""
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.END
+            }
+            rowBox.addView(labelView)
+            rowBox.addView(valueView)
+            settingsRowsContainer.addView(rowBox)
+            settingsRows.add(SettingsRowViews(id, rowBox, labelView, valueView))
+        }
+        refreshSettingsPanelStyles()
+    }
+
+    private fun openSettingsPanel() {
+        isSettingsOpen = true
+        isDrawerOpen = false
+        episodesDrawer.visibility = View.GONE
+        isTimelineFocused = false
+        scrubPreviewMs = -1L
+        mainHandler.removeCallbacks(hideHudRunnable)
+        hudOverlay.visibility = View.GONE
+        isHudVisible = false
+        focusedSettingsIndex = focusedSettingsIndex.coerceIn(0, (settingsRows.size - 1).coerceAtLeast(0))
+        refreshSettingsPanelStyles()
+        settingsPanel.visibility = View.VISIBLE
+        scrollFocusedSettingsRowIntoView()
+        updateSubtitleMargin()
+    }
+
+    private fun closeSettingsPanel() {
+        isSettingsOpen = false
+        settingsPanel.visibility = View.GONE
+        updateSubtitleMargin()
+        if (exoPlayer?.isPlaying != true) {
+            setHudVisible(true)
+        }
+    }
+
+    private fun handleSettingsKeyEvent(code: Int): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_BACK -> {
+                closeSettingsPanel()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (focusedSettingsIndex > 0) {
+                    focusedSettingsIndex--
+                    refreshSettingsPanelStyles()
+                    scrollFocusedSettingsRowIntoView()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (focusedSettingsIndex < settingsRows.size - 1) {
+                    focusedSettingsIndex++
+                    refreshSettingsPanelStyles()
+                    scrollFocusedSettingsRowIntoView()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                val row = settingsRows.getOrNull(focusedSettingsIndex) ?: return true
+                adjustSettingsRow(row.id, -1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                val row = settingsRows.getOrNull(focusedSettingsIndex) ?: return true
+                adjustSettingsRow(row.id, 1)
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun getQualityOptions(): List<Int> {
+        val list = mutableListOf(QUALITY_AUTO_MAX, QUALITY_AUTO_ADAPTIVE)
+        val heights = if (availableVideoHeights.isNotEmpty()) {
+            availableVideoHeights
+        } else {
+            listOf(1080, 720, 480)
+        }
+        list.addAll(heights)
+        return list.distinct()
+    }
+
+    private fun adjustSettingsRow(id: String, delta: Int) {
+        when (id) {
+            "quality" -> {
+                val opts = getQualityOptions()
+                val curIdx = opts.indexOf(selectedQualityHeight).let { if (it < 0) 0 else it }
+                val nextIdx = (curIdx + delta + opts.size) % opts.size
+                selectedQualityHeight = opts[nextIdx]
+                applyQualitySelectionToSelector()
+            }
+            "speed" -> {
+                val curIdx = SPEED_OPTIONS.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.01f }
+                    .let { if (it < 0) 2 else it }
+                val nextIdx = (curIdx + delta + SPEED_OPTIONS.size) % SPEED_OPTIONS.size
+                playbackSpeed = SPEED_OPTIONS[nextIdx]
+                exoPlayer?.setPlaybackSpeed(playbackSpeed)
+            }
+            "aspect" -> {
+                aspectMode = (aspectMode + delta + 3) % 3
+                prefs.edit().putInt(PREF_ASPECT_MODE, aspectMode).apply()
+                applyAspectMode()
+            }
+            "audio_boost" -> {
+                audioBoostLevel = (audioBoostLevel + delta + AUDIO_BOOST_MB.size) % AUDIO_BOOST_MB.size
+                prefs.edit().putInt(PREF_AUDIO_BOOST, audioBoostLevel).apply()
+                applyAudioBoost()
+            }
+            "night_mode" -> {
+                nightDimLevel = (nightDimLevel + delta + NIGHT_DIM_ALPHAS.size) % NIGHT_DIM_ALPHAS.size
+                prefs.edit().putInt(PREF_NIGHT_DIM, nightDimLevel).apply()
+                applyNightDimMode()
+            }
+            "subs_toggle" -> {
+                subtitlesEnabled = !subtitlesEnabled
+                updateClockAndSubtitles()
+            }
+            "subs_size" -> {
+                subtitleSizeLevel = (subtitleSizeLevel + delta + SUBTITLE_SIZE_SP.size) % SUBTITLE_SIZE_SP.size
+                prefs.edit().putInt(PREF_SUBTITLE_SIZE, subtitleSizeLevel).apply()
+                applySubtitleSize()
+            }
+            "subs_sync" -> {
+                subtitleOffsetMs = (subtitleOffsetMs + delta * 500L).coerceIn(-5000L, 5000L)
+                updateClockAndSubtitles()
+            }
+        }
+        updateMetaBadge()
+        refreshHudStyles()
+        refreshSettingsPanelStyles()
+    }
+
+    private fun refreshSettingsPanelStyles() {
+        settingsRows.forEachIndexed { idx, row ->
+            val isFocused = idx == focusedSettingsIndex
+            val valueText = when (row.id) {
+                "quality" -> when (selectedQualityHeight) {
+                    QUALITY_AUTO_MAX -> "Auto (Máx HD)"
+                    QUALITY_AUTO_ADAPTIVE -> "Auto (Fluido)"
+                    else -> "${selectedQualityHeight}p"
+                }
+                "speed" -> when {
+                    kotlin.math.abs(playbackSpeed - 1.0f) < 0.01f -> "1x (Normal)"
+                    playbackSpeed % 1.0f == 0f -> "${playbackSpeed.toInt()}x"
+                    else -> "${playbackSpeed}x"
+                }
+                "aspect" -> when (aspectMode) {
+                    1 -> "Rellenar (Zoom)"
+                    2 -> "Estirar"
+                    else -> "Ajustar"
+                }
+                "audio_boost" -> when (audioBoostLevel) {
+                    1 -> "Medio (+4 dB)"
+                    2 -> "Alto (+8 dB)"
+                    3 -> "Máximo (+12 dB)"
+                    else -> "Desactivado"
+                }
+                "night_mode" -> when (nightDimLevel) {
+                    1 -> "Suave (-20%)"
+                    2 -> "Noche (-40%)"
+                    3 -> "Oscuro (-60%)"
+                    else -> "Normal (100%)"
+                }
+                "subs_toggle" -> if (subtitlesEnabled) "Activados" else "Desactivados"
+                "subs_size" -> when (subtitleSizeLevel) {
+                    0 -> "Normal"
+                    2 -> "Gigante TV"
+                    else -> "Grande"
+                }
+                "subs_sync" -> {
+                    val secs = subtitleOffsetMs / 1000.0
+                    when {
+                        subtitleOffsetMs > 0L -> String.format(Locale.US, "+%.1fs", secs)
+                        subtitleOffsetMs < 0L -> String.format(Locale.US, "%.1fs", secs)
+                        else -> "0.0s"
+                    }
+                }
+                else -> ""
+            }
+            row.valueView.text = if (isFocused) "◀ $valueText ▶" else "$valueText ›"
+            row.container.background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                if (isFocused) {
+                    setColor(Color.parseColor("#F59E0B"))
+                    setStroke(dp(2), Color.WHITE)
+                } else {
+                    setColor(Color.argb(150, 22, 27, 42))
+                    setStroke(dp(1), Color.argb(35, 255, 255, 255))
+                }
+            }
+            row.labelView.setTextColor(if (isFocused) Color.parseColor("#090A0F") else Color.WHITE)
+            row.valueView.setTextColor(if (isFocused) Color.parseColor("#090A0F") else Color.parseColor("#FBBF24"))
+        }
+    }
+
+    private fun scrollFocusedSettingsRowIntoView() {
+        val target = settingsRows.getOrNull(focusedSettingsIndex)?.container ?: return
+        settingsScrollView.post {
+            val targetTop = target.top
+            val targetBottom = target.bottom
+            val scrollY = settingsScrollView.scrollY
+            val height = settingsScrollView.height
+            if (targetTop < scrollY) {
+                settingsScrollView.smoothScrollTo(0, (targetTop - dp(8)).coerceAtLeast(0))
+            } else if (targetBottom > scrollY + height) {
+                settingsScrollView.smoothScrollTo(0, (targetBottom - height + dp(8)).coerceAtLeast(0))
+            }
+        }
+    }
+
+    private fun applyQualitySelectionToSelector() {
         val sel = trackSelector ?: return
         val builder = sel.buildUponParameters()
-        when (qualityMode) {
-            "max" -> {
+        when (selectedQualityHeight) {
+            QUALITY_AUTO_MAX -> {
                 builder.clearVideoSizeConstraints()
                 builder.setForceHighestSupportedBitrate(true)
             }
-            "720" -> {
-                builder.setForceHighestSupportedBitrate(false)
-                builder.setMaxVideoSize(1280, 720)
-            }
-            else -> {
+            QUALITY_AUTO_ADAPTIVE -> {
                 builder.clearVideoSizeConstraints()
                 builder.setForceHighestSupportedBitrate(false)
+            }
+            else -> {
+                // Cap at selected height (+16px tolerance) and pick the highest bitrate within that tier
+                builder.setMaxVideoSize(Int.MAX_VALUE, selectedQualityHeight + 16)
+                builder.setForceHighestSupportedBitrate(true)
             }
         }
         sel.parameters = builder.build()
     }
+
+    private fun applyAspectMode() {
+        playerView.resizeMode = when (aspectMode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    private fun applyNightDimMode() {
+        val alphaVal = NIGHT_DIM_ALPHAS[nightDimLevel.coerceIn(0, NIGHT_DIM_ALPHAS.lastIndex)]
+        if (alphaVal <= 0.01f) {
+            nightDimOverlay.alpha = 0f
+            nightDimOverlay.visibility = View.GONE
+        } else {
+            nightDimOverlay.alpha = alphaVal
+            nightDimOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun applySubtitleSize() {
+        val sizeSp = SUBTITLE_SIZE_SP[subtitleSizeLevel.coerceIn(0, SUBTITLE_SIZE_SP.lastIndex)]
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    }
+
+    private fun applyAudioBoost() {
+        val gainMb = AUDIO_BOOST_MB[audioBoostLevel.coerceIn(0, AUDIO_BOOST_MB.lastIndex)]
+        if (gainMb <= 0) {
+            releaseLoudnessEnhancer()
+            return
+        }
+        val sessionId = currentAudioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        try {
+            if (loudnessEnhancer == null) {
+                loudnessEnhancer = LoudnessEnhancer(sessionId)
+            }
+            loudnessEnhancer?.setTargetGain(gainMb)
+            loudnessEnhancer?.enabled = true
+        } catch (_: Throwable) {
+            releaseLoudnessEnhancer()
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+        }
+        loudnessEnhancer = null
+    }
+
+    private fun updateMetaBadge() {
+        val parts = mutableListOf(currentResolutionText)
+        if (kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f) {
+            parts.add("${playbackSpeed}x")
+        }
+        when (aspectMode) {
+            1 -> parts.add("Rellenar")
+            2 -> parts.add("Estirar")
+        }
+        if (audioBoostLevel > 0) parts.add("Audio+")
+        if (nightDimLevel > 0) parts.add("Noche")
+        parts.add("▲ Barra de tiempo · ◀ ▶ buscar · OK pausar")
+        metaBadgeView.text = parts.joinToString(" · ")
+    }
+
+    // =========================================================================
+    // NEXT EPISODE 10s AUTO-COUNTDOWN OVERLAY (SERIES & ANIME)
+    // =========================================================================
+
+    private fun findNextEpisodeTarget(): Pair<Int, EpisodeEntry>? {
+        if (!isSeriesContent) return null
+        val currentEps = seasonsMap[currentSeason].orEmpty()
+        val nextInSame = currentEps.firstOrNull { it.episode > currentEpisode }
+        if (nextInSame != null) {
+            return currentSeason to nextInSame
+        }
+        val nextSeason = seasonsMap.keys.sorted().firstOrNull { it > currentSeason }
+        if (nextSeason != null) {
+            val firstEp = seasonsMap[nextSeason]?.firstOrNull()
+                ?: EpisodeEntry(1, "Episodio 1", "")
+            return nextSeason to firstEp
+        }
+        return null
+    }
+
+    private fun showNextEpisodePrompt(initialSeconds: Int) {
+        val target = findNextEpisodeTarget() ?: return
+        isNextEpisodePromptVisible = true
+        nextEpisodeCountdownSec = initialSeconds.coerceIn(5, 10)
+        nextEpisodeFocusedBtn = 0
+        val (nextSeason, nextEp) = target
+        nextEpisodeTitleLabel.text = "T${nextSeason}:E${nextEp.episode} · ${nextEp.title}"
+        updateNextEpisodePromptUi()
+        updateNextEpisodeCardMargin()
+        nextEpisodeCard.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(nextEpisodeCountdownRunnable)
+        mainHandler.postDelayed(nextEpisodeCountdownRunnable, 1000L)
+    }
+
+    private fun hideNextEpisodePrompt(markDismissed: Boolean) {
+        if (markDismissed) {
+            nextEpisodeDismissedForCurrent = true
+        }
+        isNextEpisodePromptVisible = false
+        mainHandler.removeCallbacks(nextEpisodeCountdownRunnable)
+        nextEpisodeCard.visibility = View.GONE
+    }
+
+    private fun updateNextEpisodePromptUi() {
+        nextEpisodeCountdownLabel.text = "SIGUIENTE EPISODIO EN ${nextEpisodeCountdownSec}s"
+        val playFocused = nextEpisodeFocusedBtn == 0
+        val cancelFocused = nextEpisodeFocusedBtn == 1
+
+        nextEpisodePlayBtn.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            if (playFocused) {
+                setColor(Color.parseColor("#F59E0B"))
+                setStroke(dp(3), Color.WHITE)
+            } else {
+                setColor(Color.argb(190, 22, 27, 42))
+                setStroke(dp(1), Color.argb(65, 255, 255, 255))
+            }
+        }
+        nextEpisodePlayBtn.setTextColor(if (playFocused) Color.parseColor("#090A0F") else Color.WHITE)
+
+        nextEpisodeCancelBtn.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            if (cancelFocused) {
+                setColor(Color.parseColor("#F59E0B"))
+                setStroke(dp(3), Color.WHITE)
+            } else {
+                setColor(Color.argb(190, 22, 27, 42))
+                setStroke(dp(1), Color.argb(65, 255, 255, 255))
+            }
+        }
+        nextEpisodeCancelBtn.setTextColor(if (cancelFocused) Color.parseColor("#090A0F") else Color.WHITE)
+    }
+
+    private fun updateNextEpisodeCardMargin() {
+        val lp = nextEpisodeCard.layoutParams as? FrameLayout.LayoutParams ?: return
+        val desiredBottom = if (isHudVisible) dp(148) else dp(36)
+        if (lp.bottomMargin != desiredBottom) {
+            lp.bottomMargin = desiredBottom
+            nextEpisodeCard.layoutParams = lp
+        }
+    }
+
+    // =========================================================================
+    // HUD BUTTONS & D-PAD INPUT ROUTING
+    // =========================================================================
 
     private fun rebuildHudButtons() {
         buttonRow.removeAllViews()
@@ -720,7 +1411,7 @@ class NativeTvPlayerOverlay(
             defs.add("next_ep" to "⏭ Siguiente")
         }
         defs.add("subs" to "CC: Auto")
-        defs.add("quality" to "HD: Máx")
+        defs.add("settings" to "⚙ Ajustes")
         defs.add("server" to "↻ Servidor")
         defs.add("exit" to "✕ Salir")
 
@@ -760,14 +1451,52 @@ class NativeTvPlayerOverlay(
             return isHandledKey
         }
 
-        // Route D-pad inside Series Episodes Drawer when open
+        // 1. Route D-pad inside Settings Panel when open
+        if (isSettingsOpen) {
+            return handleSettingsKeyEvent(code)
+        }
+
+        // 2. Route D-pad inside Series Episodes Drawer when open
         if (isDrawerOpen) {
             return handleDrawerKeyEvent(code)
+        }
+
+        // 3. Handle floating "Siguiente episodio en 10s" prompt when HUD is hidden
+        if (isNextEpisodePromptVisible && !isHudVisible) {
+            when (code) {
+                KeyEvent.KEYCODE_BACK -> {
+                    hideNextEpisodePrompt(markDismissed = true)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    nextEpisodeFocusedBtn = 0
+                    updateNextEpisodePromptUi()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    nextEpisodeFocusedBtn = 1
+                    updateNextEpisodePromptUi()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (nextEpisodeFocusedBtn == 0) {
+                        hideNextEpisodePrompt(markDismissed = false)
+                        triggerNextEpisode()
+                    } else {
+                        hideNextEpisodePrompt(markDismissed = true)
+                    }
+                    return true
+                }
+            }
         }
 
         val player = exoPlayer
         when (code) {
             KeyEvent.KEYCODE_BACK -> {
+                if (isNextEpisodePromptVisible) {
+                    hideNextEpisodePrompt(markDismissed = true)
+                    return true
+                }
                 if (isTimelineFocused) {
                     isTimelineFocused = false
                     scrubPreviewMs = -1L
@@ -818,7 +1547,6 @@ class NativeTvPlayerOverlay(
                     refreshHudStyles()
                     updateClockAndSubtitles()
                 } else {
-                    // Already at top of HUD -> keep visible & reset timer
                     refreshHudStyles()
                 }
                 return true
@@ -910,6 +1638,8 @@ class NativeTvPlayerOverlay(
     private fun openEpisodesDrawer() {
         if (!isSeriesContent) return
         isDrawerOpen = true
+        isSettingsOpen = false
+        settingsPanel.visibility = View.GONE
         isTimelineFocused = false
         scrubPreviewMs = -1L
         mainHandler.removeCallbacks(hideHudRunnable)
@@ -1018,18 +1748,10 @@ class NativeTvPlayerOverlay(
 
     private fun triggerNextEpisode() {
         if (!isSeriesContent) return
-        val currentEps = seasonsMap[currentSeason].orEmpty()
-        val nextInSame = currentEps.firstOrNull { it.episode > currentEpisode }
-        if (nextInSame != null) {
+        val target = findNextEpisodeTarget()
+        if (target != null) {
             stopAndHide(clearSubtitles = true)
-            callbacks.onSelectEpisode(currentSeason, nextInSame.episode)
-            return
-        }
-        val nextSeason = seasonsMap.keys.sorted().firstOrNull { it > currentSeason }
-        if (nextSeason != null) {
-            val firstEp = seasonsMap[nextSeason]?.firstOrNull()?.episode ?: 1
-            stopAndHide(clearSubtitles = true)
-            callbacks.onSelectEpisode(nextSeason, firstEp)
+            callbacks.onSelectEpisode(target.first, target.second.episode)
             return
         }
         stopAndHide(clearSubtitles = true)
@@ -1189,18 +1911,12 @@ class NativeTvPlayerOverlay(
             "subs" -> {
                 subtitlesEnabled = !subtitlesEnabled
                 refreshHudStyles()
+                refreshSettingsPanelStyles()
                 updateClockAndSubtitles()
                 scheduleHudAutoHide()
             }
-            "quality" -> {
-                qualityMode = when (qualityMode) {
-                    "max" -> "auto"
-                    "auto" -> "720"
-                    else -> "max"
-                }
-                applyQualityModeToSelector()
-                refreshHudStyles()
-                scheduleHudAutoHide()
+            "settings" -> {
+                openSettingsPanel()
             }
             "server" -> {
                 stopAndHide(clearSubtitles = true)
@@ -1244,6 +1960,7 @@ class NativeTvPlayerOverlay(
         }
         hudOverlay.visibility = if (visible) View.VISIBLE else View.GONE
         updateSubtitleMargin()
+        updateNextEpisodeCardMargin()
         if (visible) {
             refreshHudStyles()
             updateClockAndSubtitles()
@@ -1255,7 +1972,7 @@ class NativeTvPlayerOverlay(
 
     private fun scheduleHudAutoHide() {
         mainHandler.removeCallbacks(hideHudRunnable)
-        if (exoPlayer?.isPlaying == true && !isTimelineFocused && !isDrawerOpen) {
+        if (exoPlayer?.isPlaying == true && !isTimelineFocused && !isDrawerOpen && !isSettingsOpen) {
             mainHandler.postDelayed(hideHudRunnable, 4500L)
         }
     }
@@ -1310,11 +2027,7 @@ class NativeTvPlayerOverlay(
                     subtitleCues.isNotEmpty() -> "CC: Español"
                     else -> "CC: Auto"
                 }
-                "quality" -> btn.text = when (qualityMode) {
-                    "max" -> "HD: Máx"
-                    "720" -> "HD: 720p"
-                    else -> "HD: Auto"
-                }
+                "settings" -> btn.text = "⚙ Ajustes"
             }
 
             val isFocused = !isTimelineFocused && idx == focusedHudIndex
@@ -1370,6 +2083,26 @@ class NativeTvPlayerOverlay(
             }
         }
 
+        // Auto-trigger or dismiss "Siguiente episodio en 10s" near end of Series/Anime episodes
+        if (isSeriesContent && durMs >= 120_000L) {
+            val remainingMs = durMs - realPosMs
+            if (
+                !nextEpisodeDismissedForCurrent &&
+                !isNextEpisodePromptVisible &&
+                !isDrawerOpen &&
+                !isSettingsOpen &&
+                player.isPlaying &&
+                remainingMs in 1L..12_000L &&
+                findNextEpisodeTarget() != null
+            ) {
+                val secsLeft = (remainingMs / 1000L).toInt().coerceIn(5, 10)
+                showNextEpisodePrompt(initialSeconds = secsLeft)
+            } else if (isNextEpisodePromptVisible && remainingMs > 25_000L) {
+                // User rewound back into the episode -> hide prompt cleanly
+                hideNextEpisodePrompt(markDismissed = false)
+            }
+        }
+
         if (!subtitlesEnabled || subtitleCues.isEmpty()) {
             if (subtitleView.visibility != View.GONE) {
                 subtitleView.visibility = View.GONE
@@ -1377,7 +2110,8 @@ class NativeTvPlayerOverlay(
             return
         }
 
-        val activeCue = subtitleCues.firstOrNull { realPosMs in it.startMs..it.endMs }
+        val adjustedPosMs = (realPosMs + subtitleOffsetMs).coerceAtLeast(0L)
+        val activeCue = subtitleCues.firstOrNull { adjustedPosMs in it.startMs..it.endMs }
         if (activeCue != null && activeCue.text.isNotBlank()) {
             if (subtitleView.text != activeCue.text) {
                 subtitleView.text = activeCue.text
@@ -1398,6 +2132,8 @@ class NativeTvPlayerOverlay(
     }
 
     private fun releasePlayerOnly() {
+        releaseLoudnessEnhancer()
+        currentAudioSessionId = C.AUDIO_SESSION_ID_UNSET
         playerView.player = null
         exoPlayer?.release()
         exoPlayer = null

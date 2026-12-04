@@ -508,6 +508,80 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WatchHistoryDoc": {
+      "title": "WatchHistoryDoc",
+      "description": "Permanent history record of a movie or series opened or played by a verified user, independent of Continue Watching.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imdbId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "type": {
+          "type": "string",
+          "enum": ["movie", "series"]
+        },
+        "year": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "imdbRating": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "posterUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "genres": {
+          "type": "array",
+          "description": "Bounded list (max 10) of genre names."
+        },
+        "season": {
+          "type": "number"
+        },
+        "episode": {
+          "type": "number"
+        },
+        "viewedAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "imdbId",
+        "title",
+        "type",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -538,6 +612,10 @@
     "/users/{userId}/profiles/{profileId}": {
       "schema": { "$ref": "#/entities/HouseholdProfileDoc" },
       "description": "Household viewing profiles (Kids Mode & PIN lock hashes)."
+    },
+    "/users/{userId}/watchHistory/{imdbId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryDoc" },
+      "description": "Permanent history of opened or played titles synced across devices."
     }
   }
 }

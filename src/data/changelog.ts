@@ -1,6 +1,7 @@
 export interface ChangelogEntry {
   version: string;
   versionCode: number;
+  channel?: 'apk' | 'web';
   date: string;
   title: string;
   isCurrent?: boolean;
@@ -9,11 +10,41 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.13',
+    versionCode: 14,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Menú lateral de Ajustes en Fire TV (Formato, Audio+, Calidad, Velocidad, Modo Noche, Subtítulos) y Siguiente Episodio automático',
+    isCurrent: true,
+    highlights: [
+      'Nuevo panel lateral «⚙ Ajustes» en el reproductor nativo de Fire TV (100% manejable con las flechas y OK del control remoto, con memoria automática de tus preferencias).',
+      'Formato de imagen en vivo: cambia al instante entre «Ajustar (Original)», «Rellenar (Zoom sin deformar)» para eliminar franjas negras en películas panorámicas y «Estirar (Pantalla completa)».',
+      'Audio+ (Potenciador de volumen por hardware): amplifica diálogos bajos en +4 dB, +8 dB o +12 dB directamente desde el motor de audio de Android.',
+      'Calidad de video real del flujo (Auto Máx HD, Auto Fluido o resolución específica 1080p/720p/480p) y selector de Velocidad de reproducción (0.5x a 2x).',
+      'Modo Noche (Brillo): atenúa la imagen en 3 niveles (-20%, -40%, -60%) manteniendo los subtítulos y menús perfectamente nítidos para ver de noche sin deslumbrar.',
+      'Control avanzado de subtítulos en vivo: encendido/apagado, 3 tamaños de letra (Normal, Grande, Gigante TV) y ajuste de sincronización/desfase (-5.0s a +5.0s en pasos de 0.5s).',
+      'Tarjeta flotante «Siguiente episodio en 10s» para Series y Anime: al terminar un capítulo aparece una cuenta regresiva automática con «Reproducir ahora» o «Cancelar» con el botón Atrás.',
+    ],
+  },
+  {
+    version: '1.0.12.1',
+    versionCode: 13,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Historial sincronizado en la nube, Similares optimizados para Fire TV y registro Web/APK',
+    highlights: [
+      'Historial permanente sincronizado en la nube con Firebase: todo título que abras o reproduzcas se guarda automáticamente entre tu Fire Stick, celular Android y navegador web, incluyendo borrado individual o vaciado completo en tiempo real.',
+      'Sección «Títulos Similares y Recomendados» reposicionada justo arriba de las reseñas dentro de cada ficha y optimizada para el control remoto de Fire TV (navegación fluida con foco dorado completo).',
+      'Foco visual corregido en Mi Lista e Historial: el marco dorado ahora rodea la tarjeta completa (póster + título) en lugar de solo la franja inferior.',
+      'Nuevo registro de cambios profesional con distintivo entre «Actualización Web (sin recompilar APK)» y «APK Nativa» para llevar control exacto de cada mejora.',
+    ],
+  },
+  {
     version: '1.0.12',
     versionCode: 13,
+    channel: 'apk',
     date: 'Dic 2026',
     title: 'Calidad HD inmediata, barra interactiva y episodios en Fire TV + Historial, Sagas y Anime',
-    isCurrent: true,
     highlights: [
       'Reproductor nativo Fire TV mejorado: ahora inicia directamente en la máxima calidad HD disponible (con selector HD Máx / Auto / 720p), permite moverse libremente por cualquier punto de la barra de tiempo con el control remoto (Arriba → Izquierda/Derecha → OK) e incorpora selector completo de Temporadas, Episodios y botón Siguiente Episodio para series.',
       'Nueva lista permanente «Historial» dentro de Mi Lista: guarda todo lo que abras o reproduzcas aunque lo borres de Continuar Viendo o de tus listas, con opción de vaciar todo o seleccionar títulos específicos para eliminar en el orden que quieras.',

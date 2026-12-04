@@ -1174,7 +1174,26 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               );
             })()}
 
-          {/* 4. REAL LIVE FEATURED IMDb USER REVIEWS & COMMENTS */}
+          {/* 4. SIMILAR & RECOMMENDED TITLES (Live Paginated IMDb + Same-Saga Engine — prominent above reviews) */}
+          {onSelectMedia && (
+            <SimilarTitlesSection
+              item={hydratedItem}
+              catalog={catalog}
+              sagas={sagas}
+              variant="detail"
+              onSelectMedia={nextItem => {
+                if (onUpdateCatalogItem) onUpdateCatalogItem(nextItem);
+                onSelectMedia(nextItem);
+              }}
+              onOpenQuickActions={nextItem => {
+                if (onUpdateCatalogItem) onUpdateCatalogItem(nextItem);
+                if (onOpenQuickActions) onOpenQuickActions(nextItem);
+              }}
+              onRegisterCatalogItems={onRegisterCatalogItems}
+            />
+          )}
+
+          {/* 5. REAL LIVE FEATURED IMDb USER REVIEWS & COMMENTS */}
           <div className="bg-[#11141F] border border-slate-800/90 rounded-2xl p-5 flex flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -1366,25 +1385,6 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
               </div>
             )}
           </div>
-
-          {/* 5. SIMILAR & RECOMMENDED TITLES (Live Paginated IMDb + Same-Saga Engine) */}
-          {onSelectMedia && (
-            <SimilarTitlesSection
-              item={hydratedItem}
-              catalog={catalog}
-              sagas={sagas}
-              variant="detail"
-              onSelectMedia={nextItem => {
-                if (onUpdateCatalogItem) onUpdateCatalogItem(nextItem);
-                onSelectMedia(nextItem);
-              }}
-              onOpenQuickActions={nextItem => {
-                if (onUpdateCatalogItem) onUpdateCatalogItem(nextItem);
-                if (onOpenQuickActions) onOpenQuickActions(nextItem);
-              }}
-              onRegisterCatalogItems={onRegisterCatalogItems}
-            />
-          )}
         </div>
       </div>
 

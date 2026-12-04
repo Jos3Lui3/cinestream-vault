@@ -532,7 +532,11 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                       : 'bg-slate-900 border-slate-700 text-slate-200'
                   }`}
                 >
-                  v{entry.version} (código {entry.versionCode}){entry.isCurrent ? ' · Actual' : ''}
+                  v{entry.version}{' '}
+                  {entry.channel === 'web'
+                    ? '(Web)'
+                    : `(APK #${entry.versionCode})`}
+                  {entry.isCurrent ? ' · Actual' : ''}
                 </button>
               );
             })}
@@ -542,14 +546,28 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             const activeEntry =
               APP_CHANGELOG.find(e => e.version === expandedChangelogVersion) || APP_CHANGELOG[0];
             if (!activeEntry) return null;
+            const isWebUpdate = activeEntry.channel === 'web';
             return (
               <div className="rounded-xl bg-slate-950/80 border border-slate-800/90 p-4 flex flex-col gap-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-                  <p className="font-display text-base font-bold text-white">
-                    v{activeEntry.version} — {activeEntry.title}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-display text-base font-bold text-white">
+                      v{activeEntry.version} — {activeEntry.title}
+                    </p>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
+                        isWebUpdate
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      }`}
+                    >
+                      {isWebUpdate ? 'Actualización Web · Sin recompilar APK' : 'APK Nativa'}
+                    </span>
+                  </div>
                   <span className="text-xs font-mono text-amber-300">
-                    Código {activeEntry.versionCode} · {activeEntry.date}
+                    {isWebUpdate
+                      ? `Base APK #${activeEntry.versionCode} · ${activeEntry.date}`
+                      : `Código ${activeEntry.versionCode} · ${activeEntry.date}`}
                   </span>
                 </div>
                 <ul className="space-y-1.5 text-sm text-slate-300 leading-relaxed list-disc pl-5">
@@ -1162,7 +1180,19 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                           : 'bg-slate-900 text-slate-200 border border-slate-700'
                       }`}
                     >
-                      v{entry.version} (código {entry.versionCode})
+                      v{entry.version}
+                      {entry.channel === 'web'
+                        ? ` (Web · APK #${entry.versionCode})`
+                        : ` (código ${entry.versionCode})`}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
+                        entry.channel === 'web'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {entry.channel === 'web' ? 'Web · Solo Publicar' : 'APK Nativa'}
                     </span>
                     <h4 className="font-display text-base sm:text-lg font-bold text-white">
                       {entry.title}

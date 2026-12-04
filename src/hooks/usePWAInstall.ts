@@ -5,7 +5,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export const WEB_APP_VERSION = '1.0.12';
+export const WEB_APP_VERSION = '1.0.13';
 
 export interface NativeAndroidBridgeInfo {
   isNativeApp: boolean;

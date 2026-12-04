@@ -18,6 +18,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { SyncedSportsSource } from './e2eeVault';
 import { UserUiPreferences } from './i18n';
 import { LocalUserProfile } from './profiles';
+import { WatchHistoryItem } from './watchHistory';
 
 export interface CloudUserVaultData {
   uid: string;
@@ -54,6 +55,7 @@ export interface CloudSyncCallbacks {
     isKidsMode: boolean;
     pinHash?: string;
   }>) => void;
+  onWatchHistoryChanged?: (items: WatchHistoryItem[]) => void;
   onSyncActivity?: (isoTime: string) => void;
 }
 
@@ -654,6 +656,87 @@ export async function syncProfilesToCloud(
   }
 }
 
+export async function upsertWatchHistoryCloud(
+  uid: string,
+  entry: WatchHistoryItem
+): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(entry.imdbId, 64);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/watchHistory/${docId}`;
+  const ref = doc(db, 'users', uid, 'watchHistory', docId);
+  const subSet = getSubSet(uid, 'watchHistory');
+
+  const safeGenres = (entry.genres || [])
+    .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+    .map(g => g.trim().slice(0, 40))
+    .slice(0, 10);
+
+  const mutableFields = {
+    title: clampString(entry.title, 180, 'Título') || 'Título',
+    type: entry.type === 'series' ? ('series' as const) : ('movie' as const),
+    year: clampString(entry.year || '', 20),
+    imdbRating: clampString(entry.imdbRating || '', 16),
+    posterUrl: clampString(entry.posterUrl || '', 512),
+    genres: safeGenres,
+    season: clampNumber(entry.season ?? 0, 0, 500, 0),
+    episode: clampNumber(entry.episode ?? 0, 0, 5000, 0),
+    viewedAtIso: clampString(entry.viewedAt || new Date().toISOString(), 40),
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    if (subSet.has(docId)) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        imdbId: docId,
+        ...mutableFields,
+        createdAt: serverTimestamp()
+      });
+      subSet.add(docId);
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      subSet.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+}
+
+export async function deleteWatchHistoryCloud(uid: string, imdbIds: string[]): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const subSet = getSubSet(uid, 'watchHistory');
+  for (const rawId of imdbIds) {
+    const docId = sanitizeFirestoreId(rawId, 64);
+    if (docId.length < 2) continue;
+    const path = `users/${uid}/watchHistory/${docId}`;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'watchHistory', docId));
+      subSet.delete(docId);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
+export async function clearWatchHistoryCloud(uid: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const colPath = `users/${uid}/watchHistory`;
+  try {
+    const q = query(collection(db, 'users', uid, 'watchHistory'), where('ownerId', '==', uid));
+    const snap = await getDocs(q);
+    await Promise.all(
+      snap.docs.map(d => deleteDoc(doc(db, 'users', uid, 'watchHistory', d.id)))
+    );
+    getSubSet(uid, 'watchHistory').clear();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
 export function subscribeUserCloudVault(
   uid: string,
   callbacks: CloudSyncCallbacks
@@ -865,6 +948,47 @@ export function subscribeUserCloudVault(
       error => handleFirestoreError(error, OperationType.LIST, profilesPath)
     )
   );
+
+  // 8. Permanent Watch History subcollection (synced across Fire Stick, Android & Web)
+  if (callbacks.onWatchHistoryChanged) {
+    const historyPath = `users/${uid}/watchHistory`;
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uid, 'watchHistory'), where('ownerId', '==', uid)),
+        snap => {
+          const subSet = getSubSet(uid, 'watchHistory');
+          subSet.clear();
+          const items: WatchHistoryItem[] = [];
+          snap.forEach(d => {
+            subSet.add(d.id);
+            const raw = d.data();
+            const viewedAt =
+              typeof raw.viewedAtIso === 'string' && raw.viewedAtIso.trim().length > 0
+                ? raw.viewedAtIso
+                : typeof raw.updatedAt?.toDate === 'function'
+                ? raw.updatedAt.toDate().toISOString()
+                : new Date().toISOString();
+            items.push({
+              imdbId: raw.imdbId || d.id,
+              title: raw.title || 'Título',
+              type: raw.type === 'series' ? 'series' : 'movie',
+              year: raw.year || '',
+              imdbRating: raw.imdbRating || '8.0',
+              posterUrl: raw.posterUrl || undefined,
+              genres: Array.isArray(raw.genres) ? raw.genres : undefined,
+              viewedAt,
+              season: raw.season > 0 ? Number(raw.season) : undefined,
+              episode: raw.episode > 0 ? Number(raw.episode) : undefined
+            });
+          });
+          items.sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime());
+          callbacks.onWatchHistoryChanged?.(items.slice(0, 250));
+          notifyActivity();
+        },
+        error => handleFirestoreError(error, OperationType.LIST, historyPath)
+      )
+    );
+  }
 
   return () => {
     for (const u of unsubs) {

@@ -677,10 +677,10 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
             return (
               <div
                 key={item.imdbId}
-                className={`group bg-[#11141E] border rounded-xl overflow-hidden flex flex-col justify-between transition-colors ${
+                className={`group bg-[#11141E] border rounded-xl flex flex-col justify-between transition-colors ${
                   isSelectedInHistory
                     ? 'border-amber-400 ring-2 ring-amber-400/70'
-                    : 'border-slate-800/90 hover:border-amber-400/60'
+                    : 'border-slate-800/90 hover:border-amber-400/60 focus-within:border-amber-400/80'
                 }`}
               >
                 {/* Main Poster Tile: Press OK/Center -> Opens Detail Sheet (or toggles multi-select in History) */}
@@ -702,9 +702,9 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
                     }
                   }}
                   onLongPress={() => onOpenQuickActions(item)}
-                  className="w-full text-left flex flex-col focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-amber-400"
+                  className="tv-focus-card w-full text-left flex flex-col rounded-t-xl focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
                 >
-                  <div className="relative">
+                  <div className="relative rounded-t-xl overflow-hidden">
                     <MediaPoster item={item} aspectClass="aspect-[2/3]" />
                     {isHistoryActive && isHistorySelectMode ? (
                       <div

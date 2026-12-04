@@ -90,6 +90,7 @@ import {
   loadWatchHistory,
   recordWatchHistoryItem,
   removeWatchHistoryItems,
+  saveWatchHistory,
   WatchHistoryItem
 } from './utils/watchHistory';
 import {
@@ -116,9 +117,11 @@ import {
 import { CloudUserSummary } from './components/DeviceSyncView';
 import {
   clearCloudKnownCache,
+  clearWatchHistoryCloud,
   clearWatchProgressCloud,
   deleteCustomListCloud,
   deleteCustomSagaCloud,
+  deleteWatchHistoryCloud,
   deleteWatchProgressCloud,
   ensureParentUserVault,
   subscribeUserCloudVault,
@@ -128,6 +131,7 @@ import {
   upsertCustomListCloud,
   upsertCustomSagaCloud,
   upsertWatchedSeriesCloud,
+  upsertWatchHistoryCloud,
   upsertWatchProgressCloud
 } from './utils/cloudSync';
 
@@ -580,12 +584,22 @@ export default function App() {
     saveProfilesStore(profilesStore);
   }, [profilesStore]);
 
-  // Persistent per-profile Watch History (independent of Continue Watching & Custom Lists)
+  // Persistent per-profile Watch History (independent of Continue Watching & Custom Lists, synced to Firebase Cloud)
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>(() =>
     loadWatchHistory(profilesStore.activeProfileId)
   );
+  const watchHistoryRef = useRef<WatchHistoryItem[]>(watchHistory);
+  const activeProfileIdRef = useRef<string>(profilesStore.activeProfileId);
+  const recentlyDeletedHistoryIdsRef = useRef<Map<string, number>>(new Map());
+  const prevCloudHistoryIdsRef = useRef<Set<string>>(new Set());
+  const hasAppliedFirstCloudHistoryRef = useRef<boolean>(false);
 
   useEffect(() => {
+    watchHistoryRef.current = watchHistory;
+  }, [watchHistory]);
+
+  useEffect(() => {
+    activeProfileIdRef.current = profilesStore.activeProfileId;
     setWatchHistory(loadWatchHistory(profilesStore.activeProfileId));
   }, [profilesStore.activeProfileId]);
 
@@ -599,34 +613,70 @@ export default function App() {
     };
   }, [profilesStore.activeProfileId]);
 
-  // Record every opened detail sheet into permanent History
+  // Record every opened detail sheet into permanent History (+ real-time Cloud Sync)
   useEffect(() => {
     if (!selectedDetailItem?.imdbId) return;
-    setWatchHistory(recordWatchHistoryItem(profilesStore.activeProfileId, selectedDetailItem));
+    recentlyDeletedHistoryIdsRef.current.delete(selectedDetailItem.imdbId);
+    const next = recordWatchHistoryItem(profilesStore.activeProfileId, selectedDetailItem);
+    setWatchHistory(next);
+    const uid = cloudUserRef.current?.uid;
+    if (uid && cloudUserRef.current?.emailVerified && next[0]) {
+      void upsertWatchHistoryCloud(uid, next[0])
+        .then(() => setLastCloudSyncAt(new Date().toISOString()))
+        .catch(() => {});
+    }
   }, [selectedDetailItem, profilesStore.activeProfileId]);
 
-  // Record every played movie/series into permanent History
+  // Record every played movie/series into permanent History (+ real-time Cloud Sync)
   useEffect(() => {
     if (!activePlayerItem?.item?.imdbId) return;
-    setWatchHistory(
-      recordWatchHistoryItem(
-        profilesStore.activeProfileId,
-        activePlayerItem.item,
-        activePlayerItem.season,
-        activePlayerItem.episode
-      )
+    recentlyDeletedHistoryIdsRef.current.delete(activePlayerItem.item.imdbId);
+    const next = recordWatchHistoryItem(
+      profilesStore.activeProfileId,
+      activePlayerItem.item,
+      activePlayerItem.season,
+      activePlayerItem.episode
     );
+    setWatchHistory(next);
+    const uid = cloudUserRef.current?.uid;
+    if (uid && cloudUserRef.current?.emailVerified && next[0]) {
+      void upsertWatchHistoryCloud(uid, next[0])
+        .then(() => setLastCloudSyncAt(new Date().toISOString()))
+        .catch(() => {});
+    }
   }, [activePlayerItem, profilesStore.activeProfileId]);
 
   const handleRemoveFromHistory = useCallback(
     (imdbIds: string[]) => {
+      const nowMs = Date.now();
+      for (const id of imdbIds) {
+        recentlyDeletedHistoryIdsRef.current.set(id, nowMs);
+        prevCloudHistoryIdsRef.current.delete(id);
+      }
       setWatchHistory(removeWatchHistoryItems(profilesStore.activeProfileId, imdbIds));
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudUserRef.current?.emailVerified) {
+        void deleteWatchHistoryCloud(uid, imdbIds)
+          .then(() => setLastCloudSyncAt(new Date().toISOString()))
+          .catch(() => {});
+      }
     },
     [profilesStore.activeProfileId]
   );
 
   const handleClearHistory = useCallback(() => {
+    const nowMs = Date.now();
+    for (const item of watchHistoryRef.current) {
+      recentlyDeletedHistoryIdsRef.current.set(item.imdbId, nowMs);
+    }
+    prevCloudHistoryIdsRef.current.clear();
     setWatchHistory(clearWatchHistory(profilesStore.activeProfileId));
+    const uid = cloudUserRef.current?.uid;
+    if (uid && cloudUserRef.current?.emailVerified) {
+      void clearWatchHistoryCloud(uid)
+        .then(() => setLastCloudSyncAt(new Date().toISOString()))
+        .catch(() => {});
+    }
   }, [profilesStore.activeProfileId]);
 
   // Keep active profile snapshot synced whenever account lists/progress/watchedEpisodes change
@@ -769,6 +819,9 @@ export default function App() {
 
           await syncSportsSourcesToCloud(uid, readLocalSportsSources());
           await syncProfilesToCloud(uid, profilesStore.profiles);
+
+          const historyEntries = watchHistoryRef.current.slice(0, 120);
+          await Promise.all(historyEntries.map(entry => upsertWatchHistoryCloud(uid, entry)));
         }
 
         setLastCloudSyncAt(new Date().toISOString());
@@ -816,6 +869,9 @@ export default function App() {
         prevCloudWatchIdsRef.current.clear();
         hasAppliedFirstCloudWatchRef.current = false;
         recentlyDeletedWatchIdsRef.current.clear();
+        prevCloudHistoryIdsRef.current.clear();
+        hasAppliedFirstCloudHistoryRef.current = false;
+        recentlyDeletedHistoryIdsRef.current.clear();
         setCloudUser(null);
         cloudUserRef.current = null;
         setIsAuthReady(true);
@@ -1063,6 +1119,60 @@ export default function App() {
                   profiles: mergedProfiles
                 };
               });
+            } finally {
+              setTimeout(() => {
+                isApplyingCloudSnapshotRef.current = false;
+              }, 50);
+            }
+          },
+          onWatchHistoryChanged: remoteHistory => {
+            isApplyingCloudSnapshotRef.current = true;
+            try {
+              const nowMs = Date.now();
+              for (const [delId, deletedAt] of Array.from(
+                recentlyDeletedHistoryIdsRef.current.entries()
+              )) {
+                if (nowMs - deletedAt > 15000) {
+                  recentlyDeletedHistoryIdsRef.current.delete(delId);
+                }
+              }
+
+              const filteredRemote = remoteHistory.filter(
+                entry => !recentlyDeletedHistoryIdsRef.current.has(entry.imdbId)
+              );
+              const remoteMap = new Map(filteredRemote.map(e => [e.imdbId, e]));
+              const isFirst = !hasAppliedFirstCloudHistoryRef.current;
+              hasAppliedFirstCloudHistoryRef.current = true;
+
+              setWatchHistory(prev => {
+                const mergedMap = new Map<string, WatchHistoryItem>();
+                if (!isFirst || filteredRemote.length === 0) {
+                  for (const localItem of prev) {
+                    if (
+                      !prevCloudHistoryIdsRef.current.has(localItem.imdbId) &&
+                      !recentlyDeletedHistoryIdsRef.current.has(localItem.imdbId)
+                    ) {
+                      mergedMap.set(localItem.imdbId, localItem);
+                    }
+                  }
+                }
+                for (const [id, remoteItem] of remoteMap.entries()) {
+                  const existing = mergedMap.get(id);
+                  if (
+                    !existing ||
+                    new Date(remoteItem.viewedAt).getTime() >=
+                      new Date(existing.viewedAt).getTime()
+                  ) {
+                    mergedMap.set(id, remoteItem);
+                  }
+                }
+                const next = Array.from(mergedMap.values())
+                  .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime())
+                  .slice(0, 250);
+                saveWatchHistory(activeProfileIdRef.current, next);
+                return next;
+              });
+              prevCloudHistoryIdsRef.current = new Set(filteredRemote.map(e => e.imdbId));
             } finally {
               setTimeout(() => {
                 isApplyingCloudSnapshotRef.current = false;

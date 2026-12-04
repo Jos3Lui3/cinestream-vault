@@ -335,7 +335,7 @@ export const SimilarTitlesSection: React.FC<SimilarTitlesSectionProps> = ({
           }
         }}
         ariaLabel={`${media.title} (${media.year})`}
-        className={`group text-center flex flex-col focus:outline-none ${
+        className={`tv-focus-card group text-center flex flex-col rounded-2xl p-1 -m-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
           inGrid ? 'w-full' : 'w-[126px] sm:w-[146px] shrink-0'
         }`}
       >
@@ -379,7 +379,10 @@ export const SimilarTitlesSection: React.FC<SimilarTitlesSectionProps> = ({
   };
 
   return (
-    <div className="bg-[#11141F] border border-slate-800/90 rounded-2xl p-4 sm:p-5 flex flex-col gap-4">
+    <section
+      data-tv-row-section="true"
+      className="bg-[#11141F] border border-slate-800/90 rounded-2xl p-4 sm:p-5 flex flex-col gap-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
@@ -410,7 +413,10 @@ export const SimilarTitlesSection: React.FC<SimilarTitlesSectionProps> = ({
         </div>
 
         {/* Toggle between horizontal carousel and full responsive grid */}
-        <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl shrink-0">
+        <div
+          data-tv-row-group="true"
+          className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl shrink-0"
+        >
           <button
             type="button"
             onClick={() => setViewMode('carousel')}
@@ -441,7 +447,8 @@ export const SimilarTitlesSection: React.FC<SimilarTitlesSectionProps> = ({
       {viewMode === 'carousel' ? (
         <div
           ref={scrollContainerRef}
-          className="flex items-start gap-3.5 overflow-x-auto pb-2 scrollbar-none"
+          data-tv-row-group="true"
+          className="flex items-start gap-3.5 overflow-x-auto py-2 px-1 scrollbar-none"
         >
           {mergedItems.map(entry => renderPosterCard(entry, false))}
 
@@ -502,6 +509,6 @@ export const SimilarTitlesSection: React.FC<SimilarTitlesSectionProps> = ({
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 };

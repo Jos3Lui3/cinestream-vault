@@ -337,6 +337,49 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWatchHistory(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'imdbId',
+          'title',
+          'type',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'imdbId',
+          'title',
+          'type',
+          'year',
+          'imdbRating',
+          'posterUrl',
+          'genres',
+          'season',
+          'episode',
+          'viewedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.imdbId, 2, 64)
+        && data.imdbId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.imdbId == docId
+        && isStringBounded(data.title, 1, 180)
+        && data.type in ['movie', 'series']
+        && (!('year' in data) || isStringBounded(data.year, 0, 20))
+        && (!('imdbRating' in data) || isStringBounded(data.imdbRating, 0, 16))
+        && (!('posterUrl' in data) || isStringBounded(data.posterUrl, 0, 512))
+        && (!('genres' in data) || isBoundedStringList(data.genres, 10))
+        && (!('season' in data) || (data.season is number && data.season >= 0 && data.season <= 500))
+        && (!('episode' in data) || (data.episode is number && data.episode >= 0 && data.episode <= 5000))
+        && (!('viewedAtIso' in data) || isStringBounded(data.viewedAtIso, 0, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection Match Blocks
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedOwner(userId);
@@ -626,6 +669,47 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(profileId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4g. Permanent Watch History Subcollection
+      match /watchHistory/{imdbId} {
+        allow get: if isValidId(userId) && isValidId(imdbId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchHistory(incoming(), userId, imdbId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidWatchHistory(incoming(), userId, imdbId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().imdbId == existing().imdbId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'type',
+            'year',
+            'imdbRating',
+            'posterUrl',
+            'genres',
+            'season',
+            'episode',
+            'viewedAtIso',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
           && hasValidParentVault(userId);
       }
     }
