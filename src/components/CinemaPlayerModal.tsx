@@ -55,7 +55,7 @@ interface CinemaPlayerModalProps {
   onChangeDomain: (domain: string) => void;
   onAutoRotateDomain: () => Promise<void>;
   onChangeAdShield: (level: AdShieldMode) => void;
-  onSaveProgress: (entry: WatchProgressEntry) => void;
+  onSaveProgress: (entry: WatchProgressEntry, options?: { immediate?: boolean }) => void;
   onToggleListMembership: (listId: string, imdbId: string) => void;
   watchedEpisodeKeys?: string[];
   onToggleEpisodeWatched?: (
@@ -167,6 +167,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const consecutiveAutoEpisodesRef = useRef<number>(0);
   const sleepTimerModeRef = useRef<0 | 1 | 2 | 3 | 4>(0);
   sleepTimerModeRef.current = sleepTimerMode;
+  const lastAutoPersistMsRef = useRef<number>(0);
+  const lastElapsedUiUpdateMsRef = useRef<number>(0);
+  const latestElapsedSecRef = useRef<number>(elapsedSeconds);
+  latestElapsedSecRef.current = elapsedSeconds;
+  const showFloatingSubOverlayRef = useRef<boolean>(false);
 
   // On-demand Subtitle Search, AI Translation & Optional Overlay State
   // By default, El Sitio's own native subtitles (ds_lang) are used cleanly with ZERO clutter on the video.
@@ -175,6 +180,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [isLoadingSubTrack, setIsLoadingSubTrack] = useState<boolean>(false);
   const [activeSubTrack, setActiveSubTrack] = useState<SubtitleTrack | null>(null);
   const [showFloatingSubOverlay, setShowFloatingSubOverlay] = useState<boolean>(false);
+  showFloatingSubOverlayRef.current = showFloatingSubOverlay;
   const [subClockRunning, setSubClockRunning] = useState<boolean>(false);
   const [subClockSeconds, setSubClockSeconds] = useState<number>(0);
   const [subOffsetSeconds, setSubOffsetSeconds] = useState<number>(0);
@@ -344,14 +350,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     setTimeout(() => setFirstPlayHint(null), 5000);
   };
 
-  // Persist watch progress automatically
+  // Persist watch progress automatically (silent throttled writes during playback; immediate on pause/seek/close)
   const persistCurrentProgress = (
     overrideElapsed?: number,
     overrideSeason?: number,
     overrideEpisode?: number,
-    overrideDuration?: number
+    overrideDuration?: number,
+    immediate = true
   ) => {
-    const targetElapsed = overrideElapsed ?? elapsedSeconds;
+    const targetElapsed = overrideElapsed ?? latestElapsedSecRef.current;
     const targetSeason = overrideSeason ?? season;
     const targetEpisode = overrideEpisode ?? episode;
     const targetDuration = overrideDuration ?? durationSeconds;
@@ -366,26 +373,31 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         : currentSeasonEpisodes;
     const epObj = epList.find(e => e.episode === targetEpisode);
 
-    onSaveProgress({
-      imdbId: item.imdbId,
-      title: item.title,
-      type: item.type,
-      season: item.type === 'series' ? targetSeason : undefined,
-      episode: item.type === 'series' ? targetEpisode : undefined,
-      episodeTitle:
-        item.type === 'series' ? epObj?.title || `Episodio ${targetEpisode}` : undefined,
-      progressPercent: pct,
-      elapsedSeconds: targetElapsed,
-      durationSeconds: targetDuration,
-      updatedAt: new Date().toISOString(),
-      deviceLabel,
-      posterUrl: item.posterUrl,
-      year: item.year,
-      imdbRating: item.imdbRating
-    });
+    onSaveProgress(
+      {
+        imdbId: item.imdbId,
+        title: item.title,
+        type: item.type,
+        season: item.type === 'series' ? targetSeason : undefined,
+        episode: item.type === 'series' ? targetEpisode : undefined,
+        episodeTitle:
+          item.type === 'series' ? epObj?.title || `Episodio ${targetEpisode}` : undefined,
+        progressPercent: pct,
+        elapsedSeconds: targetElapsed,
+        durationSeconds: targetDuration,
+        updatedAt: new Date().toISOString(),
+        deviceLabel,
+        posterUrl: item.posterUrl,
+        year: item.year,
+        imdbRating: item.imdbRating
+      },
+      { immediate }
+    );
 
-    setSyncConfirmedToast(true);
-    setTimeout(() => setSyncConfirmedToast(false), 2200);
+    if (immediate) {
+      setSyncConfirmedToast(true);
+      setTimeout(() => setSyncConfirmedToast(false), 2200);
+    }
   };
 
   // Official vidsrc.sh postMessage PLAYER_EVENT listener
@@ -414,7 +426,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         | undefined;
 
       if (status) {
-        setLivePlayerStatus(status);
+        setLivePlayerStatus(prev => (prev === status ? prev : status));
         if (status === 'paused') {
           setSubClockRunning(false);
         } else if (status === 'playing') {
@@ -424,20 +436,38 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
       let nextDuration = durationSeconds;
       if (!Number.isNaN(totalDurSec) && totalDurSec > 60) {
-        nextDuration = Math.floor(totalDurSec);
-        setDurationSeconds(nextDuration);
+        const cleanDur = Math.floor(totalDurSec);
+        if (cleanDur !== durationSeconds) {
+          nextDuration = cleanDur;
+          setDurationSeconds(cleanDur);
+        }
       }
 
       if (!Number.isNaN(progressSec) && progressSec >= 0) {
+        const now = Date.now();
         const cleanSec = Math.floor(progressSec);
-        setElapsedSeconds(cleanSec);
-        setSubClockSeconds(progressSec);
-        persistCurrentProgress(
-          cleanSec,
-          info?.season ? Number(info.season) : season,
-          info?.episode ? Number(info.episode) : episode,
-          nextDuration
-        );
+        latestElapsedSecRef.current = cleanSec;
+        const isCriticalState =
+          status === 'paused' || status === 'completed' || status === 'seeked';
+
+        if (isCriticalState || now - lastElapsedUiUpdateMsRef.current >= 2_000) {
+          lastElapsedUiUpdateMsRef.current = now;
+          setElapsedSeconds(prev => (prev === cleanSec ? prev : cleanSec));
+        }
+        if (showFloatingSubOverlayRef.current) {
+          setSubClockSeconds(progressSec);
+        }
+
+        if (isCriticalState || now - lastAutoPersistMsRef.current >= 25_000) {
+          lastAutoPersistMsRef.current = now;
+          persistCurrentProgress(
+            cleanSec,
+            info?.season ? Number(info.season) : season,
+            info?.episode ? Number(info.episode) : episode,
+            nextDuration,
+            isCriticalState
+          );
+        }
       }
 
       if (status === 'completed') {
@@ -501,7 +531,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   // Smart Android Mobile screen wake-lock sync (keep awake ONLY while actively playing)
   useEffect(() => {
     if (isTvMode) return;
-    const shouldKeepAwake = livePlayerStatus === 'playing' && !isStillWatchingOpen;
+    const shouldKeepAwake =
+      (livePlayerStatus === 'playing' || livePlayerStatus === 'seeked') && !isStillWatchingOpen;
     window.CineStreamNative?.setKeepScreenOn?.(shouldKeepAwake);
   }, [isTvMode, livePlayerStatus, isStillWatchingOpen]);
 
@@ -1276,15 +1307,27 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     },
     onProgress: (cur: number, dur: number, playing: boolean) => {
       if (cur > 0) {
-        setElapsedSeconds(cur);
-        setSubClockSeconds(cur);
+        latestElapsedSecRef.current = cur;
+        setElapsedSeconds(prev => (prev === cur ? prev : cur));
       }
-      if (dur > 60) {
+      if (dur > 60 && dur !== durationSeconds) {
         setDurationSeconds(dur);
       }
-      setLivePlayerStatus(playing ? 'playing' : 'paused');
+      const nextStatus = playing ? 'playing' : 'paused';
+      setLivePlayerStatus(prev => (prev === nextStatus ? prev : nextStatus));
       if (cur >= 5) {
-        persistCurrentProgress(cur, season, episode, dur > 60 ? dur : durationSeconds);
+        const now = Date.now();
+        const isImmediate = !playing;
+        if (isImmediate || now - lastAutoPersistMsRef.current >= 25_000) {
+          lastAutoPersistMsRef.current = now;
+          persistCurrentProgress(
+            cur,
+            season,
+            episode,
+            dur > 60 ? dur : durationSeconds,
+            isImmediate
+          );
+        }
       }
     },
     onNextServer: () => {
@@ -1774,7 +1817,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Reproductor de ${item.title}`}
-      className="fixed inset-0 z-50 bg-[#090A0F]/98 backdrop-blur-md overflow-y-auto flex flex-col"
+      className="fixed inset-0 z-50 bg-[#090A0F] overflow-y-auto flex flex-col"
     >
       {/* Clean Compact Top Navigation Bar */}
       <div className="sticky top-0 z-30 flex items-center justify-between gap-2.5 px-3 sm:px-6 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 bg-[#090A0F]/95 border-b border-slate-800/80">

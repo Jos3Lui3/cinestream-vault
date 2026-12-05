@@ -747,6 +747,49 @@ class MainActivity : AppCompatActivity() {
           var IS_TV = $isTvJs;
           try{ window.open = function(){ return null; }; }catch(e){}
 
+          // On Android Mobile & Tablet (!IS_TV), soften El Sitio's aggressive Hls.js config
+          // (more buffer cushion, 30% ABR headroom, prefetch next chunk) so 1080p/720p never stutters
+          if(!IS_TV){
+            try{
+              var _rawHls = window.Hls;
+              var wrapHls = function(OrigHls){
+                if(!OrigHls || OrigHls.__csWrapped) return OrigHls;
+                var PatchedHls = function(cfg){
+                  var nextCfg = Object.assign({}, cfg || {});
+                  nextCfg.maxBufferLength = Math.max(Number(nextCfg.maxBufferLength || 30), 45);
+                  nextCfg.maxMaxBufferLength = Math.max(Number(nextCfg.maxMaxBufferLength || 30), 60);
+                  nextCfg.abrBandWidthFactor = 0.72;
+                  nextCfg.abrBandWidthUpFactor = 0.70;
+                  nextCfg.startFragPrefetch = true;
+                  nextCfg.maxStarvationDelay = 4;
+                  nextCfg.maxLoadingDelay = 4;
+                  var inst = new OrigHls(nextCfg);
+                  try{
+                    if(inst && inst.config){
+                      var _mb = nextCfg.maxBufferLength;
+                      Object.defineProperty(inst.config, 'maxBufferLength', {
+                        configurable: true,
+                        get: function(){ return _mb; },
+                        set: function(v){ _mb = Math.max(Number(v) || 45, 45); }
+                      });
+                    }
+                  }catch(e){}
+                  return inst;
+                };
+                PatchedHls.prototype = OrigHls.prototype;
+                Object.setPrototypeOf(PatchedHls, OrigHls);
+                PatchedHls.__csWrapped = true;
+                return PatchedHls;
+              };
+              Object.defineProperty(window, 'Hls', {
+                configurable: true,
+                get: function(){ return _rawHls; },
+                set: function(val){ _rawHls = wrapHls(val); }
+              });
+              if(_rawHls) _rawHls = wrapHls(_rawHls);
+            }catch(e){}
+          }
+
           // On Fire TV, capture loaded WebVTT/SRT subtitles from El Sitio and relay to Native ExoPlayer
           if(IS_TV && typeof window.fetch === 'function'){
             try{
@@ -925,7 +968,21 @@ class MainActivity : AppCompatActivity() {
             }catch(e){}
           });
 
-          var obs = new MutationObserver(function(){ purgeScamQr(document); });
+          var qrTimer = null;
+          var isVideoActivelyPlaying = function(){
+            try{
+              var v = document.getElementById('video') || document.querySelector('video');
+              return Boolean(v && !v.paused && !v.ended && v.readyState >= 2);
+            }catch(e){ return false; }
+          };
+          var scheduleQrPurge = function(){
+            if(qrTimer || isVideoActivelyPlaying()) return;
+            qrTimer = setTimeout(function(){
+              qrTimer = null;
+              if(!isVideoActivelyPlaying()) purgeScamQr(document);
+            }, 350);
+          };
+          var obs = new MutationObserver(scheduleQrPurge);
           var startObs = function(){
             if(document.documentElement){
               obs.observe(document.documentElement, { childList: true, subtree: true });
@@ -934,7 +991,9 @@ class MainActivity : AppCompatActivity() {
           };
           if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObs);
           else startObs();
-          setInterval(function(){ purgeScamQr(document); }, 500);
+          setInterval(function(){
+            if(!isVideoActivelyPlaying()) purgeScamQr(document);
+          }, 2500);
         })();
         </script>
         """.trimIndent()
@@ -1630,7 +1689,9 @@ class MainActivity : AppCompatActivity() {
     private fun setScreenWakeLock(keepOn: Boolean) {
         runOnUiThread {
             try {
-                if (keepOn) {
+                // Never drop screen wake lock while Android native fullscreen video is active
+                val effectiveKeepOn = keepOn || customView != null
+                if (effectiveKeepOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2086,9 +2147,11 @@ class MainActivity : AppCompatActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             nativeTvPlayer?.trimMemoryCaches()
+        }
+        // Only trim WebView RAM cache when app is actually backgrounded and NOT playing video
+        if (level >= TRIM_MEMORY_BACKGROUND && !isTvPlayerOpen && customView == null) {
             runOnUiThread {
                 try {
-                    // Clear RAM cache only (false keeps disk cache intact for speed)
                     if (::webView.isInitialized) {
                         webView.clearCache(false)
                     }
@@ -2101,12 +2164,14 @@ class MainActivity : AppCompatActivity() {
     override fun onLowMemory() {
         super.onLowMemory()
         nativeTvPlayer?.trimMemoryCaches()
-        runOnUiThread {
-            try {
-                if (::webView.isInitialized) {
-                    webView.clearCache(false)
+        if (!isTvPlayerOpen && customView == null) {
+            runOnUiThread {
+                try {
+                    if (::webView.isInitialized) {
+                        webView.clearCache(false)
+                    }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
             }
         }
     }

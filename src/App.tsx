@@ -2040,7 +2040,14 @@ export default function App() {
     }
   };
 
-  const handleSaveWatchProgress = (entry: WatchProgressEntry) => {
+  const lastWatchCloudWriteMsRef = useRef<number>(0);
+
+  const handleSaveWatchProgress = (
+    entry: WatchProgressEntry,
+    options?: { immediate?: boolean }
+  ) => {
+    const now = Date.now();
+    const isImmediate = options?.immediate ?? false;
     const current = accountRef.current;
     const nextAccount: UserVaultAccount = {
       ...current,
@@ -2050,7 +2057,29 @@ export default function App() {
       },
       updatedAt: new Date().toISOString()
     };
-    pushAccountSync(nextAccount);
+    accountRef.current = nextAccount;
+
+    // Avoid re-rendering the entire 4,600-line App tree while a video is actively playing;
+    // commit React UI state immediately on pause/seek/close so "Continuar Viendo" stays exact.
+    if (isImmediate) {
+      setAccount(nextAccount);
+    }
+
+    // Lightweight single-document Firebase sync (1 doc instead of 250+ collection docs!)
+    const shouldWriteCloud = isImmediate || now - lastWatchCloudWriteMsRef.current >= 25_000;
+    if (shouldWriteCloud) {
+      lastWatchCloudWriteMsRef.current = now;
+      try {
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(nextAccount));
+      } catch {
+        // Ignore storage quota errors
+      }
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudUserRef.current?.emailVerified && !isApplyingCloudSnapshotRef.current) {
+        prevCloudWatchIdsRef.current.add(entry.imdbId);
+        void upsertWatchProgressCloud(uid, entry).catch(() => {});
+      }
+    }
   };
 
   const handleSelectDomain = async (domain: string) => {
@@ -4528,7 +4557,10 @@ export default function App() {
           initialProgress={computedInitialProgress}
           deviceLabel={currentDeviceName}
           isTvMode={isTvMode}
-          onClose={() => setActivePlayerItem(null)}
+          onClose={() => {
+            setAccount({ ...accountRef.current });
+            setActivePlayerItem(null);
+          }}
           onChangeDomain={handleSelectDomain}
           onAutoRotateDomain={handleProbeAllDomains}
           onChangeAdShield={handleChangeAdShield}

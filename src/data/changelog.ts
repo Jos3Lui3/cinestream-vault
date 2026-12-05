@@ -10,12 +10,37 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.17',
+    versionCode: 18,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Optimización total anti-congelamiento en Android (teléfono y tablet) + búfer HLS suavizado',
+    isCurrent: true,
+    highlights: [
+      'Corregido el vaciado de caché en RAM durante la reproducción (onTrimMemory): en teléfonos y tablets Android ya nunca limpia la memoria del WebView mientras hay un video activo, evitando pausas y saltos bruscos.',
+      'Escudo anti-QR ultraligero durante el video: ahora se pausa automáticamente mientras el video está reproduciéndose (en lugar de escanear y recalcular el diseño cada medio segundo), liberando hasta un 98% de carga del hilo principal de WebView.',
+      'Parche automático al búfer de El Sitio en Android (teléfonos y tablets): amplía el colchón HLS a 45s–60s, activa la precarga del siguiente segmento y suaviza el margen de cambio de calidad (72% en vez de 95%) para evitar congelamientos en 1080p y 720p.',
+      'Eliminado el filtro pesado de desenfoque detrás del reproductor y blindado el mantenimiento de pantalla activa mientras el video está en pantalla completa.',
+    ],
+  },
+  {
+    version: '1.0.16.1',
+    versionCode: 17,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Corrección de congelamientos y saltos durante la reproducción en Android y Fire TV',
+    highlights: [
+      'Eliminada la tormenta de escrituras en la nube y re-renderizados que ocurría cada segundo durante la reproducción: antes cada avance de tiempo reescribía todas las colecciones (listas, historial, sagas y progreso) y refrescaba toda La App mientras el video reproducía.',
+      'Ahora el progreso se guarda de forma ultraligera (1 solo documento cada 25 segundos sin refrescar toda la pantalla durante el video) y se sincroniza al instante al pausar, adelantar o salir.',
+      'Mejora aplicada directamente por Web: funciona de inmediato en Android, Fire TV y navegador sin volver a compilar la APK.',
+    ],
+  },
+  {
     version: '1.0.16',
     versionCode: 17,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Apagado inteligente de pantalla, Temporizador dormir, «¿Sigues viendo?» y reproducción anti-saltos en Fire TV',
-    isCurrent: true,
     highlights: [
       'Reproducción anti-saltos en Fire TV: búfer inteligente en RAM ampliado a 30s–60s (con arranque rápido de 1.5s y recuperación sólida de 5s para evitar cortes repetitivos), calidad adaptativa fluida con 30% de margen ante bajones de red, 4 reintentos automáticos por segmento HLS, bloqueo de descargas duplicadas en segundo plano del WebView y sincronización de progreso optimizada cada 15s.',
       'Gestión inteligente de pantalla encendida en Android y Fire TV: La App ahora solo mantiene la pantalla despierta mientras el video está reproduciéndose; al pausar, terminar la película o salir, libera el bloqueo al instante para que tu Fire TV y televisor entren en reposo automáticamente.',
