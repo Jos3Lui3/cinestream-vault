@@ -311,17 +311,27 @@ export default function App() {
       latencyMs: 68,
       lastCheckedAt: new Date().toISOString(),
       isPrimary: true,
-      notes: 'El Sitio origen principal (www.vidsrc.sh)'
+      notes: 'Oficial Live · El Sitio principal (vidsrc-domains.me)'
     },
     {
-      domain: 'vidsrc.icu',
-      urlTemplateMovie: 'https://vidsrc.icu/embed/movie/{imdbId}',
-      urlTemplateSeries: 'https://vidsrc.icu/embed/tv/{imdbId}/{season}/{episode}',
+      domain: 'vidsrc2.ru',
+      urlTemplateMovie: 'https://vidsrc2.ru/embed/movie/{imdbId}',
+      urlTemplateSeries: 'https://vidsrc2.ru/embed/tv/{imdbId}/{season}/{episode}',
       status: 'online',
-      latencyMs: 92,
+      latencyMs: 82,
       lastCheckedAt: new Date().toISOString(),
       isPrimary: false,
-      notes: 'Espejo secundario de alta disponibilidad'
+      notes: 'Oficial Live · Espejo oficial verificado (vidsrc-domains.me)'
+    },
+    {
+      domain: 'vidsrc.ir',
+      urlTemplateMovie: 'https://vidsrc.ir/embed/movie/{imdbId}',
+      urlTemplateSeries: 'https://vidsrc.ir/embed/tv/{imdbId}/{season}/{episode}',
+      status: 'online',
+      latencyMs: 88,
+      lastCheckedAt: new Date().toISOString(),
+      isPrimary: false,
+      notes: 'Oficial Live · Espejo oficial verificado (vidsrc-domains.me)'
     },
     {
       domain: 'vidsrc.cc',
@@ -331,18 +341,17 @@ export default function App() {
       latencyMs: 105,
       lastCheckedAt: new Date().toISOString(),
       isPrimary: false,
-      notes: 'Motor v2 multi-servidor compatible sin sandbox'
+      notes: 'Respaldo independiente v2 (útil si El Sitio está en mantenimiento)'
     },
     {
-      domain: 'vidsrc.xyz',
-      urlTemplateMovie: 'https://vidsrc.xyz/embed/movie?imdb={imdbId}',
-      urlTemplateSeries:
-        'https://vidsrc.xyz/embed/tv?imdb={imdbId}&season={season}&episode={episode}',
+      domain: 'vidsrc.icu',
+      urlTemplateMovie: 'https://vidsrc.icu/embed/movie/{imdbId}',
+      urlTemplateSeries: 'https://vidsrc.icu/embed/tv/{imdbId}/{season}/{episode}',
       status: 'online',
-      latencyMs: 114,
+      latencyMs: 112,
       lastCheckedAt: new Date().toISOString(),
       isPrimary: false,
-      notes: 'Espejo clásico compatible con parámetros IMDb directos'
+      notes: 'Respaldo independiente alternativo'
     }
   ]);
   const [activeDomain, setActiveDomain] = useState<string>('vidsrc.sh');

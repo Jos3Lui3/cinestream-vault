@@ -55,6 +55,7 @@ export interface MediaItem {
   gallery?: GalleryPhoto[];
   trailerYoutubeId?: string;
   accentTone: 'amber' | 'teal' | 'crimson' | 'indigo' | 'emerald' | 'slate';
+  streamQuality?: string;
   trendingRank?: number;
   totalSeasons?: number;
   seasons?: Record<number, EpisodeInfo[]>;

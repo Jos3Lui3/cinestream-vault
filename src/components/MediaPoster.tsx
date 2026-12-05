@@ -122,6 +122,28 @@ export const MediaPoster: React.FC<MediaPosterProps> = React.memo(
           </div>
         )}
 
+        {/* Live El Sitio stream quality badge (1080p / 720p / CAM / DVD) in top-left corner */}
+        {item.streamQuality && (() => {
+          const q = item.streamQuality.trim().toUpperCase();
+          const isCam = q.includes('CAM') || q.includes('TS');
+          const isFullHd = q.includes('1080') || q.includes('4K') || q.includes('UHD');
+          const isHd = q.includes('720') || q === 'HD';
+          const badgeCls = isCam
+            ? 'bg-orange-600/95 border-orange-300/60 text-white'
+            : isFullHd
+              ? 'bg-emerald-600/90 border-emerald-300/50 text-white'
+              : isHd
+                ? 'bg-sky-600/90 border-sky-300/50 text-white'
+                : 'bg-slate-900/90 border-slate-500/50 text-slate-100';
+          return (
+            <div
+              className={`absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded border text-[10px] font-mono font-extrabold tracking-tight shadow-md ${badgeCls}`}
+            >
+              {q}
+            </div>
+          );
+        })()}
+
         {/* Subtle TV circle indicator in top-right corner like Flix Vision screenshots */}
         {showTvBadge && item.type === 'series' && (
           <div className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-indigo-950/85 border border-indigo-400/30 backdrop-blur-sm flex items-center justify-center text-[11px] font-bold text-white shadow-md">
@@ -139,6 +161,7 @@ export const MediaPoster: React.FC<MediaPosterProps> = React.memo(
     prev.item.imdbId === next.item.imdbId &&
     prev.item.posterUrl === next.item.posterUrl &&
     prev.item.title === next.item.title &&
+    prev.item.streamQuality === next.item.streamQuality &&
     prev.showTvBadge === next.showTvBadge &&
     prev.aspectClass === next.aspectClass &&
     prev.hideBottomScrim === next.hideBottomScrim &&

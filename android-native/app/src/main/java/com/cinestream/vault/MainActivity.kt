@@ -437,7 +437,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Screen wake-lock is dynamically toggled ONLY during active video playback so Android/Fire TV can sleep & turn off the TV on inactivity
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (isFireOrAndroidTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -554,12 +554,17 @@ class MainActivity : AppCompatActivity() {
                     nativeBypassedForCurrentLoad = false
                     capturedStreamHost = ""
                     isTvPlayerOpen = false
+                    setScreenWakeLock(false)
                     runOnUiThread {
                         webView.evaluateJavascript(
                             "window.dispatchEvent(new CustomEvent('cinestream:native-player-closed', { detail: { currentTime: $finalSeconds, duration: $durationSeconds } }));",
                             null
                         )
                     }
+                }
+
+                override fun onPlaybackWakeLockChanged(keepScreenOn: Boolean) {
+                    setScreenWakeLock(keepScreenOn)
                 }
 
                 override fun onFallbackToWebView(reason: String) {
@@ -883,7 +888,7 @@ class MainActivity : AppCompatActivity() {
                 window.__csNativeMuted = true;
                 var vPause = document.getElementById('video') || document.querySelector('video');
                 if(vPause){
-                  try{ vPause.muted = true; vPause.volume = 0; vPause.pause(); }catch(e){}
+                  try{ vPause.muted = true; vPause.volume = 0; vPause.preload = 'none'; vPause.pause(); }catch(e){}
                   if(!vPause.__csMuteBound){
                     vPause.__csMuteBound = true;
                     vPause.addEventListener('play', function(){
@@ -1150,18 +1155,37 @@ class MainActivity : AppCompatActivity() {
                         pathLower.endsWith(".srt") ||
                         pathLower.contains("cache.php") ||
                         pathLower.contains("sub")
+                    val streamHostParts = capturedStreamHost.lowercase().split(".")
+                    val streamRootDomain = if (streamHostParts.size >= 2) {
+                        "${streamHostParts[streamHostParts.size - 2]}.${streamHostParts.last()}"
+                    } else {
+                        capturedStreamHost.lowercase()
+                    }
+                    val hostMatchesStreamCdn = capturedStreamHost.isNotEmpty() && (
+                        host.equals(capturedStreamHost, ignoreCase = true) ||
+                            (streamRootDomain.isNotEmpty() && host.endsWith(".$streamRootDomain"))
+                    )
                     if (
                         !isSubtitleOrMeta &&
                         nativeTvPlayer?.isVisible == true &&
-                        capturedStreamHost.isNotEmpty() &&
-                        host.equals(capturedStreamHost, ignoreCase = true) &&
+                        hostMatchesStreamCdn &&
+                        fetchDest != "document" &&
+                        fetchDest != "iframe" &&
+                        fetchDest != "script" &&
+                        fetchDest != "style" &&
                         (pathLower.endsWith(".ts") ||
                             pathLower.endsWith(".m4s") ||
                             pathLower.endsWith(".aac") ||
+                            pathLower.endsWith(".m3u8") ||
                             pathLower.contains("/seg") ||
-                            pathLower.contains("/chunk"))
+                            pathLower.contains("/chunk") ||
+                            pathLower.contains("/hls/") ||
+                            pathLower.contains("/pl/") ||
+                            pathLower.contains("/pls/") ||
+                            pathLower.contains("/plc/") ||
+                            pathLower.contains("/pli/"))
                     ) {
-                        // Silence redundant WebView segment downloads while Native ExoPlayer is playing
+                        // Silence redundant WebView CDN downloads while Native ExoPlayer owns the stream
                         return WebResourceResponse(
                             "application/octet-stream",
                             "utf-8",
@@ -1383,6 +1407,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.GONE
+                setScreenWakeLock(true)
                 if (!isFireOrAndroidTv) {
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 }
@@ -1594,10 +1619,24 @@ class MainActivity : AppCompatActivity() {
         customViewCallback?.onCustomViewHidden()
         customView = null
         customViewCallback = null
+        setScreenWakeLock(false)
         if (!isFireOrAndroidTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             exitImmersiveMode()
             ViewCompat.requestApplyInsets(rootContainer)
+        }
+    }
+
+    private fun setScreenWakeLock(keepOn: Boolean) {
+        runOnUiThread {
+            try {
+                if (keepOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1962,7 +2001,13 @@ class MainActivity : AppCompatActivity() {
                 nativeBypassedForCurrentLoad = false
                 capturedStreamHost = ""
                 nativeTvPlayer?.stopAndHide(clearSubtitles = true)
+                setScreenWakeLock(false)
             }
+        }
+
+        @JavascriptInterface
+        fun setKeepScreenOn(keepOn: Boolean) {
+            setScreenWakeLock(keepOn)
         }
 
         @JavascriptInterface
@@ -2068,6 +2113,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         nativeTvPlayer?.stopAndHide(clearSubtitles = false)
+        setScreenWakeLock(false)
         super.onStop()
     }
 

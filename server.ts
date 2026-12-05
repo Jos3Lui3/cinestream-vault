@@ -146,17 +146,27 @@ const DEFAULT_MIRRORS: DomainMirror[] = [
     latencyMs: 68,
     lastCheckedAt: new Date().toISOString(),
     isPrimary: true,
-    notes: 'El Sitio origen principal (www.vidsrc.sh)'
+    notes: 'Oficial Live · El Sitio principal (vidsrc-domains.me)'
   },
   {
-    domain: 'vidsrc.icu',
-    urlTemplateMovie: 'https://vidsrc.icu/embed/movie/{imdbId}',
-    urlTemplateSeries: 'https://vidsrc.icu/embed/tv/{imdbId}/{season}/{episode}',
+    domain: 'vidsrc2.ru',
+    urlTemplateMovie: 'https://vidsrc2.ru/embed/movie/{imdbId}',
+    urlTemplateSeries: 'https://vidsrc2.ru/embed/tv/{imdbId}/{season}/{episode}',
     status: 'online',
-    latencyMs: 92,
+    latencyMs: 82,
     lastCheckedAt: new Date().toISOString(),
     isPrimary: false,
-    notes: 'Espejo secundario de alta disponibilidad'
+    notes: 'Oficial Live · Espejo oficial verificado (vidsrc-domains.me)'
+  },
+  {
+    domain: 'vidsrc.ir',
+    urlTemplateMovie: 'https://vidsrc.ir/embed/movie/{imdbId}',
+    urlTemplateSeries: 'https://vidsrc.ir/embed/tv/{imdbId}/{season}/{episode}',
+    status: 'online',
+    latencyMs: 88,
+    lastCheckedAt: new Date().toISOString(),
+    isPrimary: false,
+    notes: 'Oficial Live · Espejo oficial verificado (vidsrc-domains.me)'
   },
   {
     domain: 'vidsrc.cc',
@@ -166,37 +176,17 @@ const DEFAULT_MIRRORS: DomainMirror[] = [
     latencyMs: 105,
     lastCheckedAt: new Date().toISOString(),
     isPrimary: false,
-    notes: 'Motor v2 multi-servidor compatible sin sandbox'
+    notes: 'Respaldo independiente v2 (útil si El Sitio está en mantenimiento)'
   },
   {
-    domain: 'vidsrc.xyz',
-    urlTemplateMovie: 'https://vidsrc.xyz/embed/movie?imdb={imdbId}',
-    urlTemplateSeries: 'https://vidsrc.xyz/embed/tv?imdb={imdbId}&season={season}&episode={episode}',
+    domain: 'vidsrc.icu',
+    urlTemplateMovie: 'https://vidsrc.icu/embed/movie/{imdbId}',
+    urlTemplateSeries: 'https://vidsrc.icu/embed/tv/{imdbId}/{season}/{episode}',
     status: 'online',
-    latencyMs: 114,
+    latencyMs: 112,
     lastCheckedAt: new Date().toISOString(),
     isPrimary: false,
-    notes: 'Espejo clásico compatible con enlaces IMDb directos'
-  },
-  {
-    domain: 'vidsrc.me',
-    urlTemplateMovie: 'https://vidsrc.me/embed/movie?imdb={imdbId}',
-    urlTemplateSeries: 'https://vidsrc.me/embed/tv?imdb={imdbId}&season={season}&episode={episode}',
-    status: 'online',
-    latencyMs: 138,
-    lastCheckedAt: new Date().toISOString(),
-    isPrimary: false,
-    notes: 'Respaldo internacional automático'
-  },
-  {
-    domain: 'vidsrc.to',
-    urlTemplateMovie: 'https://vidsrc.to/embed/movie/{imdbId}',
-    urlTemplateSeries: 'https://vidsrc.to/embed/tv/{imdbId}/{season}/{episode}',
-    status: 'online',
-    latencyMs: 145,
-    lastCheckedAt: new Date().toISOString(),
-    isPrimary: false,
-    notes: 'Respaldo alternativo HD'
+    notes: 'Respaldo independiente alternativo'
   }
 ];
 
@@ -353,6 +343,177 @@ function saveStore(store: ServerStore): void {
   }
 }
 
+interface OfficialDirectoryResult {
+  live: string[];
+  retired: string[];
+  fetchedAt: number;
+}
+
+const OFFICIAL_DIRECTORY_URL = 'https://vidsrc-domains.me/';
+const OFFICIAL_DIRECTORY_TTL_MS = 30 * 60 * 1000;
+const LEGACY_RETIRED_DOMAINS = new Set([
+  'vidsrc.xyz',
+  'vidsrc.me',
+  'vidsrc.to',
+  'vidsrc.in',
+  'vidsrc.net',
+  'vidsrc.pm',
+  'vidsrc.vc',
+  'vidsrc.mn'
+]);
+let officialDirectoryCache: OfficialDirectoryResult | null = null;
+
+async function fetchOfficialVidsrcDirectory(
+  forceRefresh = false
+): Promise<OfficialDirectoryResult | null> {
+  if (
+    !forceRefresh &&
+    officialDirectoryCache &&
+    Date.now() - officialDirectoryCache.fetchedAt < OFFICIAL_DIRECTORY_TTL_MS
+  ) {
+    return officialDirectoryCache;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+  try {
+    const response = await fetch(OFFICIAL_DIRECTORY_URL, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0',
+        Accept: 'text/html,application/xhtml+xml'
+      }
+    });
+    clearTimeout(timeout);
+    if (!response.ok) return officialDirectoryCache;
+
+    const html = await response.text();
+    const live: string[] = [];
+    const retired: string[] = [];
+    const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let match: RegExpExecArray | null;
+
+    while ((match = rowRegex.exec(html)) !== null) {
+      const rowHtml = match[1];
+      const domainMatch = rowHtml.match(
+        /<(?:a|span)\b[^>]*class="[^"]*\bdomain\b[^"]*"[^>]*>\s*([a-z0-9.-]+\.[a-z]{2,})\s*<\/(?:a|span)>/i
+      );
+      const badgeMatch = rowHtml.match(
+        /<span\b[^>]*class="[^"]*\bbadge\s+(live|usenew|dead)\b[^"]*"/i
+      );
+      if (!domainMatch || !badgeMatch) continue;
+
+      const host = domainMatch[1].trim().toLowerCase().replace(/^www\./, '');
+      const status = badgeMatch[1].toLowerCase();
+      if (!host || host.includes('..') || host.length > 80) continue;
+
+      if (status === 'live') {
+        if (!live.includes(host)) live.push(host);
+      } else if (status === 'dead' || status === 'usenew') {
+        if (!retired.includes(host)) retired.push(host);
+      }
+    }
+
+    if (live.length > 0) {
+      officialDirectoryCache = { live, retired, fetchedAt: Date.now() };
+      return officialDirectoryCache;
+    }
+    return officialDirectoryCache;
+  } catch {
+    clearTimeout(timeout);
+    return officialDirectoryCache;
+  }
+}
+
+async function syncMirrorsWithOfficialDirectory(
+  store: ServerStore,
+  forceRefresh = false
+): Promise<{ store: ServerStore; liveDomains: string[]; syncedFromDirectory: boolean }> {
+  const dir = await fetchOfficialVidsrcDirectory(forceRefresh);
+  const liveDomains = dir?.live?.length ? dir.live : ['vidsrc.sh', 'vidsrc2.ru', 'vidsrc.ir'];
+  const retiredSet = new Set<string>([...LEGACY_RETIRED_DOMAINS, ...(dir?.retired || [])]);
+  const liveSet = new Set<string>(liveDomains);
+
+  const existingByDomain = new Map<string, DomainMirror>();
+  for (const m of store.mirrors) {
+    existingByDomain.set(m.domain.toLowerCase(), m);
+  }
+
+  const nowIso = new Date().toISOString();
+  const rebuilt: DomainMirror[] = [];
+
+  // 1. Official Live domains from vidsrc-domains.me always first
+  for (let i = 0; i < liveDomains.length; i++) {
+    const dom = liveDomains[i];
+    const prev = existingByDomain.get(dom);
+    rebuilt.push({
+      domain: dom,
+      urlTemplateMovie: `https://${dom}/embed/movie/{imdbId}`,
+      urlTemplateSeries: `https://${dom}/embed/tv/{imdbId}/{season}/{episode}`,
+      status: prev?.status || 'online',
+      latencyMs: prev?.latencyMs ?? 75 + i * 10,
+      lastCheckedAt: prev?.lastCheckedAt || nowIso,
+      isPrimary: false,
+      notes:
+        i === 0
+          ? 'Oficial Live · El Sitio principal (vidsrc-domains.me)'
+          : 'Oficial Live · Espejo oficial verificado (vidsrc-domains.me)'
+    });
+  }
+
+  // 2. Preserve independent fallback providers & custom user domains (excluding retired/dead official ones)
+  const independentFallbacks = DEFAULT_MIRRORS.filter(m => !liveSet.has(m.domain));
+  for (const existing of store.mirrors) {
+    const d = existing.domain.toLowerCase();
+    if (liveSet.has(d) || retiredSet.has(d)) continue;
+    if (!rebuilt.some(m => m.domain === d)) {
+      rebuilt.push(existing);
+    }
+  }
+  for (const fb of independentFallbacks) {
+    if (!rebuilt.some(m => m.domain === fb.domain) && !retiredSet.has(fb.domain)) {
+      rebuilt.push(fb);
+    }
+  }
+
+  // 3. Ensure activeDomain is valid and not officially dead/retired
+  let nextActive = store.activeDomain;
+  if (
+    !nextActive ||
+    retiredSet.has(nextActive.toLowerCase()) ||
+    !rebuilt.some(m => m.domain === nextActive)
+  ) {
+    nextActive = liveDomains[0] || rebuilt[0]?.domain || 'vidsrc.sh';
+  }
+
+  const changed =
+    store.activeDomain !== nextActive ||
+    store.mirrors.length !== rebuilt.length ||
+    rebuilt.some((m, idx) => store.mirrors[idx]?.domain !== m.domain);
+
+  store.mirrors = rebuilt.map(m => ({
+    ...m,
+    isPrimary: m.domain === nextActive
+  }));
+  store.activeDomain = nextActive;
+
+  if (changed) {
+    for (const acc of Object.values(store.accounts)) {
+      if (
+        acc.autoSwitchDomain &&
+        (retiredSet.has((acc.activeDomain || '').toLowerCase()) ||
+          !rebuilt.some(m => m.domain === acc.activeDomain))
+      ) {
+        acc.activeDomain = nextActive;
+      }
+    }
+    saveStore(store);
+  }
+
+  return { store, liveDomains, syncedFromDirectory: Boolean(dir) };
+}
+
 async function probeMirrorDomain(mirror: DomainMirror): Promise<DomainMirror> {
   const start = Date.now();
   const controller = new AbortController();
@@ -458,18 +619,27 @@ Prepara el equipo y sincroniza los relojes. Nos movemos en treinta segundos.`;
 }
 
 async function startServer() {
-  loadStore();
+  const initialStore = loadStore();
+  // Warm official vidsrc-domains.me mirror list in background on server start
+  void syncMirrorsWithOfficialDirectory(initialStore, false).catch(() => {});
+
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // 1. Domain Health & Automatic Rotation API
-  app.get('/api/domains/status', (_req: Request, res: Response) => {
+  // 1. Domain Health & Automatic Official Directory Sync API (vidsrc-domains.me)
+  app.get('/api/domains/status', async (_req: Request, res: Response) => {
     const store = loadStore();
+    const { syncedFromDirectory, liveDomains } = await syncMirrorsWithOfficialDirectory(
+      store,
+      false
+    );
     res.json({
       mirrors: store.mirrors,
       activeDomain: store.activeDomain,
       autoUpdateEnabled: store.autoUpdateEnabled,
-      lastGlobalProbeAt: store.lastGlobalProbeAt
+      lastGlobalProbeAt: store.lastGlobalProbeAt,
+      officialLiveDomains: liveDomains,
+      syncedFromDirectory
     });
   });
 
@@ -477,13 +647,25 @@ async function startServer() {
     const store = loadStore();
     const { autoPromote } = req.body as { autoPromote?: boolean };
 
+    // Always pull fresh Live/Dead status from vidsrc-domains.me before latency probing
+    const { liveDomains, syncedFromDirectory } = await syncMirrorsWithOfficialDirectory(
+      store,
+      true
+    );
+
     const probedMirrors = await Promise.all(store.mirrors.map(m => probeMirrorDomain(m)));
     let nextActive = store.activeDomain;
 
     const currentMirror = probedMirrors.find(m => m.domain === store.activeDomain);
+    const liveSet = new Set(liveDomains);
     const onlineMirrors = probedMirrors
       .filter(m => m.status === 'online' && m.latencyMs !== null)
-      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
+      .sort((a, b) => {
+        const aOfficial = liveSet.has(a.domain) ? 0 : 1;
+        const bOfficial = liveSet.has(b.domain) ? 0 : 1;
+        if (aOfficial !== bOfficial) return aOfficial - bOfficial;
+        return (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999);
+      });
 
     if (
       (autoPromote || store.autoUpdateEnabled) &&
@@ -511,7 +693,9 @@ async function startServer() {
       mirrors: store.mirrors,
       activeDomain: store.activeDomain,
       autoUpdateEnabled: store.autoUpdateEnabled,
-      lastGlobalProbeAt: store.lastGlobalProbeAt
+      lastGlobalProbeAt: store.lastGlobalProbeAt,
+      officialLiveDomains: liveDomains,
+      syncedFromDirectory
     });
   });
 
@@ -2820,6 +3004,7 @@ async function startServer() {
       | 'Hulu'
       | 'Paramount+';
     accentTone: 'amber' | 'teal' | 'crimson' | 'indigo' | 'emerald' | 'slate';
+    streamQuality?: string;
   }
 
   type StreamingPlatformName =
@@ -3005,6 +3190,216 @@ async function startServer() {
     return merged;
   };
 
+  const vidsrcInfoCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      payload: {
+        available: boolean;
+        quality: string | null;
+        totalSeasons?: number;
+        totalEpisodes?: number;
+        seasons?: Array<{
+          season: number;
+          episodes: number;
+          first_episode: number;
+          last_episode: number;
+          quality?: string;
+        }>;
+        timeAdded?: string | null;
+        sourceDomain: string;
+      };
+    }
+  >();
+
+  const cinemetaSingleMetaCache = new Map<
+    string,
+    { expiresAt: number; item: LiveCatalogItem | null }
+  >();
+
+  const getPreferredOfficialVidsrcHosts = (): string[] => {
+    const store = loadStore();
+    const live = officialDirectoryCache?.live?.length
+      ? officialDirectoryCache.live
+      : ['vidsrc.sh', 'vidsrc2.ru', 'vidsrc.ir'];
+    const ordered: string[] = [];
+    if (store.activeDomain && live.includes(store.activeDomain)) {
+      ordered.push(store.activeDomain);
+    }
+    for (const d of live) {
+      if (!ordered.includes(d)) ordered.push(d);
+    }
+    return ordered.slice(0, 3);
+  };
+
+  async function fetchCinemetaSingleItem(
+    type: 'movie' | 'series',
+    imdbId: string,
+    streamQuality?: string
+  ): Promise<LiveCatalogItem | null> {
+    const cacheKey = `${type}:${imdbId}`;
+    const cached = cinemetaSingleMetaCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.item ? { ...cached.item, streamQuality: streamQuality || cached.item.streamQuality } : null;
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2800);
+    try {
+      const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'CineStreamVault/1.0' }
+      });
+      if (!res.ok) {
+        cinemetaSingleMetaCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 60, item: null });
+        return null;
+      }
+      const data = (await res.json()) as { meta?: RawCinemetaItem };
+      const raw = data?.meta;
+      // Require an official poster and real title so obscure empty titles never clutter Inicio
+      if (!raw || !raw.name || !raw.poster || !/^https?:\/\//i.test(String(raw.poster))) {
+        cinemetaSingleMetaCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 60, item: null });
+        return null;
+      }
+      const mapped = mapRawMetaToCatalogItem({ ...raw, id: imdbId }, type);
+      if (!mapped) {
+        cinemetaSingleMetaCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 60, item: null });
+        return null;
+      }
+      const finalItem: LiveCatalogItem = {
+        ...mapped,
+        streamQuality: streamQuality || mapped.streamQuality
+      };
+      cinemetaSingleMetaCache.set(cacheKey, {
+        expiresAt: Date.now() + 1000 * 60 * 60 * 6,
+        item: finalItem
+      });
+      return finalItem;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function fetchVidsrcLatestFeedPage(
+    kind: 'movies' | 'tvshows' | 'episodes',
+    pageNum: number
+  ): Promise<
+    Array<{
+      imdbId: string;
+      quality?: string;
+    }>
+  > {
+    const hosts = getPreferredOfficialVidsrcHosts();
+    for (const host of hosts) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3800);
+      try {
+        const res = await fetch(`https://${host}/${kind}/latest/page-${pageNum}.json`, {
+          signal: ctrl.signal,
+          headers: { 'User-Agent': 'CineStreamVault/1.0', Accept: 'application/json' }
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          result?: Array<{ imdb_id?: string; quality?: string }>;
+        };
+        const rows = Array.isArray(json?.result) ? json.result : [];
+        const seen = new Set<string>();
+        const out: Array<{ imdbId: string; quality?: string }> = [];
+        for (const r of rows) {
+          const id = String(r?.imdb_id || '').trim().toLowerCase();
+          if (!/^tt\d{6,10}$/.test(id) || seen.has(id)) continue;
+          seen.add(id);
+          const q = typeof r.quality === 'string' && r.quality.trim() ? r.quality.trim() : undefined;
+          out.push({ imdbId: id, quality: q });
+        }
+        if (out.length > 0) return out;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return [];
+  }
+
+  // Live availability + quality check endpoint powered by official El Sitio /info/*.json
+  app.get('/api/vidsrc/info/:type/:imdbId', async (req: Request, res: Response) => {
+    const rawType = String(req.params.type || '').toLowerCase();
+    const normalizedType: 'movie' | 'tv' = rawType === 'tv' || rawType === 'series' ? 'tv' : 'movie';
+    const imdbId = String(req.params.imdbId || '').trim().toLowerCase();
+
+    if (!/^tt\d{6,10}$/.test(imdbId)) {
+      res.status(400).json({ error: 'IMDb ID inválido' });
+      return;
+    }
+
+    const cacheKey = `${normalizedType}:${imdbId}`;
+    const cached = vidsrcInfoCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    const hosts = getPreferredOfficialVidsrcHosts();
+    for (const host of hosts) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3500);
+      try {
+        const upstream = await fetch(`https://${host}/info/${normalizedType}/${imdbId}.json`, {
+          signal: ctrl.signal,
+          headers: { 'User-Agent': 'CineStreamVault/1.0', Accept: 'application/json' }
+        });
+        clearTimeout(timer);
+
+        if (upstream.status === 404) {
+          const payload = {
+            available: false,
+            quality: null,
+            sourceDomain: host
+          };
+          vidsrcInfoCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 5, payload });
+          res.json(payload);
+          return;
+        }
+
+        if (!upstream.ok) continue;
+
+        const data = (await upstream.json()) as {
+          status_code?: number;
+          quality?: string;
+          total_episodes?: number;
+          time_added?: string;
+          seasons?: Array<{
+            season: number;
+            episodes: number;
+            first_episode: number;
+            last_episode: number;
+            quality?: string;
+          }>;
+        };
+
+        const seasonsArr = Array.isArray(data.seasons) ? data.seasons : undefined;
+        const payload = {
+          available: data.status_code !== 404,
+          quality: typeof data.quality === 'string' && data.quality.trim() ? data.quality.trim() : null,
+          totalSeasons: seasonsArr ? seasonsArr.length : undefined,
+          totalEpisodes: typeof data.total_episodes === 'number' ? data.total_episodes : undefined,
+          seasons: seasonsArr,
+          timeAdded: typeof data.time_added === 'string' ? data.time_added : null,
+          sourceDomain: host
+        };
+        vidsrcInfoCache.set(cacheKey, { expiresAt: Date.now() + 1000 * 60 * 10, payload });
+        res.json(payload);
+        return;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+
+    res.json({ available: null, quality: null, sourceDomain: hosts[0] || 'vidsrc.sh' });
+  });
+
   async function fetchGlobalCategoryPage(
     category: string,
     pageIndex: number
@@ -3025,15 +3420,8 @@ async function startServer() {
         return fetchCinemetaListSafe(`${base}/series/top${skipSuffix}.json`, 'series');
 
       case 'new_releases_movies': {
-        if (pageIndex === 0) {
-          const [yNow, yPrev, featured] = await Promise.all([
-            fetchCinemetaListSafe(`${base}/movie/year/genre=${currentYear}.json`, 'movie'),
-            fetchCinemetaListSafe(`${base}/movie/year/genre=${currentYear - 1}.json`, 'movie'),
-            fetchCinemetaListSafe(`${base}/movie/imdbRating.json`, 'movie')
-          ]);
-          return interleaveLists(yNow, featured, yPrev);
-        }
-        const [yNow, yPrev] = await Promise.all([
+        const [latestEntries, yNow, yPrev] = await Promise.all([
+          fetchVidsrcLatestFeedPage('movies', pageIndex + 1),
           fetchCinemetaListSafe(
             `${base}/movie/year/genre=${currentYear}${genreSkipSuffix}.json`,
             'movie'
@@ -3043,19 +3431,42 @@ async function startServer() {
             'movie'
           )
         ]);
-        return interleaveLists(yNow, yPrev);
+
+        // Prioritize 1080p/720p/DVD first, keep CAM tagged clearly, and enrich top entries with official IMDb posters
+        const qualityById = new Map<string, string>();
+        for (const e of latestEntries) {
+          if (e.quality) qualityById.set(e.imdbId, e.quality);
+        }
+        const sortedLatest = [...latestEntries].sort((a, b) => {
+          const score = (q?: string) => {
+            const u = (q || '').toUpperCase();
+            if (u.includes('1080') || u.includes('4K')) return 0;
+            if (u.includes('720')) return 1;
+            if (u.includes('DVD')) return 2;
+            if (u.includes('CAM')) return 3;
+            return 4;
+          };
+          return score(a.quality) - score(b.quality);
+        });
+        const enrichedRaw = await Promise.all(
+          sortedLatest.slice(0, 18).map(e => fetchCinemetaSingleItem('movie', e.imdbId, e.quality))
+        );
+        const enrichedLive = enrichedRaw.filter((x): x is LiveCatalogItem => Boolean(x));
+
+        const stampQuality = (list: LiveCatalogItem[]) =>
+          list.map(item =>
+            qualityById.has(item.imdbId)
+              ? { ...item, streamQuality: qualityById.get(item.imdbId) }
+              : item
+          );
+
+        return interleaveLists(enrichedLive, stampQuality(yNow), stampQuality(yPrev));
       }
 
       case 'new_releases_series': {
-        if (pageIndex === 0) {
-          const [yNow, yPrev, featured] = await Promise.all([
-            fetchCinemetaListSafe(`${base}/series/year/genre=${currentYear}.json`, 'series'),
-            fetchCinemetaListSafe(`${base}/series/year/genre=${currentYear - 1}.json`, 'series'),
-            fetchCinemetaListSafe(`${base}/series/imdbRating.json`, 'series')
-          ]);
-          return interleaveLists(yNow, featured, yPrev);
-        }
-        const [yNow, yPrev] = await Promise.all([
+        const [latestShows, latestEps, yNow, yPrev] = await Promise.all([
+          fetchVidsrcLatestFeedPage('tvshows', pageIndex + 1),
+          pageIndex === 0 ? fetchVidsrcLatestFeedPage('episodes', 1) : Promise.resolve([]),
           fetchCinemetaListSafe(
             `${base}/series/year/genre=${currentYear}${genreSkipSuffix}.json`,
             'series'
@@ -3065,7 +3476,35 @@ async function startServer() {
             'series'
           )
         ]);
-        return interleaveLists(yNow, yPrev);
+
+        const mergedLatest: Array<{ imdbId: string; quality?: string }> = [];
+        const seenIds = new Set<string>();
+        const qualityById = new Map<string, string>();
+        for (const entry of [...latestEps, ...latestShows]) {
+          if (entry.quality && !qualityById.has(entry.imdbId)) {
+            qualityById.set(entry.imdbId, entry.quality);
+          }
+          if (!seenIds.has(entry.imdbId)) {
+            seenIds.add(entry.imdbId);
+            mergedLatest.push(entry);
+          }
+        }
+
+        const enrichedRaw = await Promise.all(
+          mergedLatest
+            .slice(0, 18)
+            .map(e => fetchCinemetaSingleItem('series', e.imdbId, e.quality || 'HD'))
+        );
+        const enrichedLive = enrichedRaw.filter((x): x is LiveCatalogItem => Boolean(x));
+
+        const stampQuality = (list: LiveCatalogItem[]) =>
+          list.map(item =>
+            qualityById.has(item.imdbId)
+              ? { ...item, streamQuality: qualityById.get(item.imdbId) }
+              : item
+          );
+
+        return interleaveLists(enrichedLive, stampQuality(yNow), stampQuality(yPrev));
       }
 
       case 'top_imdb': {

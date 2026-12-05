@@ -147,6 +147,54 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const [brokenPhotoUrls, setBrokenPhotoUrls] = useState<Record<string, boolean>>({});
   const [showAllGallery, setShowAllGallery] = useState<boolean>(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [vidsrcInfo, setVidsrcInfo] = useState<{
+    loading: boolean;
+    available: boolean | null;
+    quality: string | null;
+    totalSeasons?: number;
+    totalEpisodes?: number;
+  }>({
+    loading: true,
+    available: null,
+    quality: item.streamQuality || null
+  });
+
+  // Live check availability & real stream quality (1080p/720p/CAM/404) on El Sitio before playing
+  useEffect(() => {
+    const cleanId = (item.imdbId || '').trim().toLowerCase();
+    if (!/^tt\d{6,10}$/.test(cleanId)) {
+      setVidsrcInfo({ loading: false, available: null, quality: item.streamQuality || null });
+      return;
+    }
+    let active = true;
+    setVidsrcInfo({ loading: true, available: null, quality: item.streamQuality || null });
+    const infoType = item.type === 'series' ? 'tv' : 'movie';
+    fetch(`/api/vidsrc/info/${infoType}/${encodeURIComponent(cleanId)}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!active || !data || typeof data.available !== 'boolean') {
+          if (active) {
+            setVidsrcInfo(prev => ({ ...prev, loading: false }));
+          }
+          return;
+        }
+        setVidsrcInfo({
+          loading: false,
+          available: data.available,
+          quality: typeof data.quality === 'string' && data.quality ? data.quality : null,
+          totalSeasons: typeof data.totalSeasons === 'number' ? data.totalSeasons : undefined,
+          totalEpisodes: typeof data.totalEpisodes === 'number' ? data.totalEpisodes : undefined
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setVidsrcInfo(prev => ({ ...prev, loading: false }));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [item.imdbId, item.type, item.streamQuality]);
 
   // Live hydrate metadata, complete ordered seasons/episodes, IMDb photo gallery & reviews on mount
   useEffect(() => {
@@ -601,6 +649,52 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 <span className="px-2 py-1 rounded-md bg-slate-900/90 border border-amber-500/30 text-amber-400">
                   {hydratedItem.imdbId}
                 </span>
+
+                {/* Live El Sitio real stream quality & availability badge */}
+                {vidsrcInfo.available === true && vidsrcInfo.quality && (() => {
+                  const q = vidsrcInfo.quality.toUpperCase();
+                  const isCam = q.includes('CAM') || q.includes('TS');
+                  const isFullHd = q.includes('1080') || q.includes('4K');
+                  const isHd = q.includes('720') || q === 'HD';
+                  const label = isCam
+                    ? `${q} · Calidad cine`
+                    : isFullHd
+                      ? `${q} Full HD`
+                      : isHd
+                        ? `${q} HD`
+                        : q;
+                  const toneClass = isCam
+                    ? 'bg-orange-500/20 border-orange-400/70 text-orange-300'
+                    : isFullHd
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                      : isHd
+                        ? 'bg-sky-500/20 border-sky-400/60 text-sky-300'
+                        : 'bg-slate-800/90 border-slate-600 text-slate-200';
+                  return (
+                    <span className={`px-2.5 py-1 rounded-md border font-bold ${toneClass}`}>
+                      {label}
+                    </span>
+                  );
+                })()}
+
+                {vidsrcInfo.available === true &&
+                  hydratedItem.type === 'series' &&
+                  typeof vidsrcInfo.totalSeasons === 'number' &&
+                  vidsrcInfo.totalSeasons > 0 && (
+                    <span className="px-2.5 py-1 rounded-md bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 font-semibold">
+                      {vidsrcInfo.totalSeasons} temp.
+                      {typeof vidsrcInfo.totalEpisodes === 'number' && vidsrcInfo.totalEpisodes > 0
+                        ? ` · ${vidsrcInfo.totalEpisodes} ep.`
+                        : ''}{' '}
+                      en El Sitio
+                    </span>
+                  )}
+
+                {vidsrcInfo.available === false && (
+                  <span className="px-2.5 py-1 rounded-md bg-rose-500/20 border border-rose-400/60 text-rose-300 font-bold">
+                    No disponible aún en El Sitio
+                  </span>
+                )}
               </div>
 
               <ClearLogoTitle
@@ -616,6 +710,12 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 {hydratedItem.genres.join(' • ')}
                 {hydratedItem.streamingService ? ` • Catálogo ${hydratedItem.streamingService}` : ''}
               </p>
+
+              {vidsrcInfo.available === false && (
+                <p className="text-xs text-rose-200/90 bg-rose-950/50 border border-rose-500/35 rounded-xl px-3.5 py-2 max-w-xl">
+                  Este título todavía no figura en el servidor principal de El Sitio. Puedes intentar reproducirlo igual y usar <strong>Cambiar Servidor</strong> (respaldos alternativos) si no inicia.
+                </p>
+              )}
 
               {/* Big Action Buttons directly under Title */}
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-2 w-full sm:w-auto">

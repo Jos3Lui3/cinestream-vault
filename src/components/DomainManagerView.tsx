@@ -45,7 +45,7 @@ export const DomainManagerView: React.FC<DomainManagerViewProps> = ({
     await onProbeAllDomains();
     setIsProbing(false);
     setStatusFeedback(
-      'Verificación completada. Todos tus dispositivos sincronizados usan ahora el dominio más rápido de El Sitio.'
+      'Directorio oficial (vidsrc-domains.me) sincronizado y espejos verificados. Todos tus dispositivos usan ahora los dominios Live activos.'
     );
   };
 
@@ -66,13 +66,15 @@ export const DomainManagerView: React.FC<DomainManagerViewProps> = ({
         <div className="max-w-2xl">
           <div className="flex items-center gap-2.5 text-amber-400 text-xs font-mono tabular-nums mb-2">
             <Globe className="w-4 h-4" />
-            <span>ACTUALIZACIÓN DINÁMICA SIN REINSTALACIÓN</span>
+            <span>SINCRONIZACIÓN OFICIAL EN VIVO · VIDSRC-DOMAINS.ME</span>
           </div>
           <h2 className="font-display text-2xl font-bold text-slate-100">
-            Gestor Automático de Dominios de El Sitio (VidSrc)
+            Gestor Automático de Dominios Oficiales de El Sitio
           </h2>
           <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-            Como <strong>El Sitio</strong> (<span className="font-mono text-slate-200">www.vidsrc.sh</span>) cambia de dominio periódicamente, <strong>La App</strong> verifica en segundo plano la disponibilidad y latencia de los espejos oficiales. Cuando un dominio rota, se actualiza automáticamente en tu cuenta sin reinstalar nada en tu Fire Stick ni en tu móvil Android.
+            <strong>La App</strong> consulta automáticamente el directorio oficial{' '}
+            <span className="font-mono text-slate-200">vidsrc-domains.me</span> para mantener siempre los espejos{' '}
+            <strong>Live</strong> actualizados, retirar dominios caídos (<em>Dead / Use New</em>) y conservar respaldos independientes en tu Fire Stick, celular Android y web sin reinstalar nada.
           </p>
         </div>
 

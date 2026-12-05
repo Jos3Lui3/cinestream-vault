@@ -10,12 +10,50 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.16',
+    versionCode: 17,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Apagado inteligente de pantalla, Temporizador dormir, «¿Sigues viendo?» y reproducción anti-saltos en Fire TV',
+    isCurrent: true,
+    highlights: [
+      'Reproducción anti-saltos en Fire TV: búfer inteligente en RAM ampliado a 30s–60s (con arranque rápido de 1.5s y recuperación sólida de 5s para evitar cortes repetitivos), calidad adaptativa fluida con 30% de margen ante bajones de red, 4 reintentos automáticos por segmento HLS, bloqueo de descargas duplicadas en segundo plano del WebView y sincronización de progreso optimizada cada 15s.',
+      'Gestión inteligente de pantalla encendida en Android y Fire TV: La App ahora solo mantiene la pantalla despierta mientras el video está reproduciéndose; al pausar, terminar la película o salir, libera el bloqueo al instante para que tu Fire TV y televisor entren en reposo automáticamente.',
+      'Nuevo «Temporizador dormir» (Off, 30 min, 60 min, 90 min o Al terminar este video): disponible en el panel ⚙ Ajustes del reproductor de Fire TV y en el botón 🌙 Dormir de la barra superior en Android y Web; al cumplirse, guarda tu minuto exacto, pausa, cierra el reproductor y deja dormir el equipo.',
+      'Protección «¿Sigues viendo?» para maratones de Series y Anime (Off, Cada 2 ep., Cada 3 ep.): si avanzan varios episodios seguidos sin que toques el control ni la pantalla, pausa y muestra un aviso de 30 segundos antes de apagar la reproducción automáticamente.',
+      'Cierre automático tras finalizar películas en Fire TV: si pasan 90 segundos sin actividad después de los créditos, La App cierra el reproductor sola y libera la pantalla.',
+    ],
+  },
+  {
+    version: '1.0.15.2',
+    versionCode: 16,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Disponibilidad y calidad real (1080p/CAM) en fichas + Estrenos conectados en vivo a El Sitio',
+    highlights: [
+      'Verificación automática de disponibilidad y calidad real dentro de cada ficha antes de reproducir: muestra insignia «1080p Full HD», «720p HD», aviso «CAM · Calidad cine» o «No disponible aún en El Sitio».',
+      'En Series, la ficha indica además cuántas temporadas y episodios ya están realmente disponibles en El Sitio.',
+      'Filas «Nuevos Estrenos en Películas» y «Nuevos Estrenos en Series» conectadas al feed en vivo de recién subidos de El Sitio, enriquecidas con pósteres oficiales de IMDb y etiqueta de calidad (1080p/720p/CAM) en cada tarjeta.',
+    ],
+  },
+  {
+    version: '1.0.15.1',
+    versionCode: 16,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Sincronización automática de dominios oficiales en vivo (vidsrc-domains.me)',
+    highlights: [
+      'Conexión automática al directorio oficial vidsrc-domains.me: La App detecta e incorpora por sí sola cualquier dominio nuevo marcado como Live (actualmente vidsrc.sh, vidsrc2.ru y vidsrc.ir).',
+      'Limpieza automática de dominios retirados o caídos (Dead / Use New como vidsrc.xyz y vidsrc.me) para evitar servidores que ya no funcionan.',
+      'Conserva servidores independientes de respaldo (vidsrc.cc y vidsrc.icu) al final de la lista por si todos los espejos oficiales de El Sitio están en mantenimiento al mismo tiempo.',
+    ],
+  },
+  {
     version: '1.0.15',
     versionCode: 16,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Reproductor Fire TV ultrarrápido y estable (corrección de pausas de carga)',
-    isCurrent: true,
     highlights: [
       'Eliminado el cuello de botella de escritura en disco (SimpleCache) y el transporte OkHttp HTTP/2 que ralentizaban la carga de los segmentos HLS en Fire TV Stick.',
       'Restaurado el motor directo nativo de Android (DefaultHttpDataSource) con arranque aún más rápido (1.0 segundo de búfer inicial y recuperación en 2.0 segundos).',

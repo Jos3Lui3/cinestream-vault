@@ -12,6 +12,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Moon,
   Pause,
   Play,
   RefreshCw,
@@ -156,6 +157,16 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [nativeSubUrl, setNativeSubUrl] = useState<string | undefined>(undefined);
   const [nativeSubLabel, setNativeSubLabel] = useState<string | undefined>(undefined);
   const [nativeSubLang, setNativeSubLang] = useState<string | undefined>(undefined);
+
+  // Sleep Timer (0=Off, 1=30m, 2=60m, 3=90m, 4=End of video) & «¿Sigues viendo?» Guard (Web & Android Mobile)
+  const [sleepTimerMode, setSleepTimerMode] = useState<0 | 1 | 2 | 3 | 4>(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number>(0);
+  const [isStillWatchingOpen, setIsStillWatchingOpen] = useState<boolean>(false);
+  const [stillWatchingCountdown, setStillWatchingCountdown] = useState<number>(30);
+  const [pendingAutoNextEpisode, setPendingAutoNextEpisode] = useState<number | null>(null);
+  const consecutiveAutoEpisodesRef = useRef<number>(0);
+  const sleepTimerModeRef = useRef<0 | 1 | 2 | 3 | 4>(0);
+  sleepTimerModeRef.current = sleepTimerMode;
 
   // On-demand Subtitle Search, AI Translation & Optional Overlay State
   // By default, El Sitio's own native subtitles (ds_lang) are used cleanly with ZERO clutter on the video.
@@ -429,14 +440,31 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         );
       }
 
-      if (status === 'completed' && item.type === 'series') {
-        const nextEp = (info?.episode ? Number(info.episode) : episode) + 1;
-        const maxEpInSeason = currentSeasonEpisodes.length || 10;
-        if (nextEp <= maxEpInSeason) {
-          setEpisode(nextEp);
-          setElapsedSeconds(0);
-          setResumeStartAt(0);
-          setIframeKey(prev => prev + 1);
+      if (status === 'completed') {
+        if (sleepTimerModeRef.current === 4) {
+          executeWebSleepShutdown();
+          return;
+        }
+        if (item.type === 'series') {
+          const nextEp = (info?.episode ? Number(info.episode) : episode) + 1;
+          const maxEpInSeason = currentSeasonEpisodes.length || 10;
+          if (nextEp <= maxEpInSeason) {
+            consecutiveAutoEpisodesRef.current += 1;
+            if (!isTvMode && consecutiveAutoEpisodesRef.current >= 3) {
+              sendVidSrcCommand('pause');
+              setLivePlayerStatus('paused');
+              setSubClockRunning(false);
+              window.CineStreamNative?.setKeepScreenOn?.(false);
+              setPendingAutoNextEpisode(nextEp);
+              setStillWatchingCountdown(30);
+              setIsStillWatchingOpen(true);
+            } else {
+              setEpisode(nextEp);
+              setElapsedSeconds(0);
+              setResumeStartAt(0);
+              setIframeKey(prev => prev + 1);
+            }
+          }
         }
       }
     };
@@ -444,7 +472,94 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     window.addEventListener('message', handleVidSrcMessage);
     return () => window.removeEventListener('message', handleVidSrcMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [season, episode, durationSeconds, item.type]);
+  }, [season, episode, durationSeconds, item.type, isTvMode]);
+
+  // Execute clean sleep shutdown: save progress, pause stream, release Android wake lock, and close player
+  const executeWebSleepShutdown = () => {
+    setSleepTimerMode(0);
+    setSleepRemainingSec(0);
+    setIsStillWatchingOpen(false);
+    setPendingAutoNextEpisode(null);
+    sendVidSrcCommand('pause');
+    setLivePlayerStatus('paused');
+    setSubClockRunning(false);
+    persistCurrentProgress();
+    window.CineStreamNative?.setKeepScreenOn?.(false);
+    onClose();
+  };
+
+  // Cycle Sleep Timer mode: Off -> 30m -> 60m -> 90m -> Al terminar -> Off
+  const handleCycleSleepTimer = () => {
+    const nextMode = ((sleepTimerMode + 1) % 5) as 0 | 1 | 2 | 3 | 4;
+    setSleepTimerMode(nextMode);
+    if (nextMode === 1) setSleepRemainingSec(30 * 60);
+    else if (nextMode === 2) setSleepRemainingSec(60 * 60);
+    else if (nextMode === 3) setSleepRemainingSec(90 * 60);
+    else setSleepRemainingSec(0);
+  };
+
+  // Smart Android Mobile screen wake-lock sync (keep awake ONLY while actively playing)
+  useEffect(() => {
+    if (isTvMode) return;
+    const shouldKeepAwake = livePlayerStatus === 'playing' && !isStillWatchingOpen;
+    window.CineStreamNative?.setKeepScreenOn?.(shouldKeepAwake);
+  }, [isTvMode, livePlayerStatus, isStillWatchingOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (!isTvMode) {
+        window.CineStreamNative?.setKeepScreenOn?.(false);
+      }
+    };
+  }, [isTvMode]);
+
+  // Reset unattended consecutive-episode counter on any real user interaction
+  useEffect(() => {
+    if (isTvMode) return;
+    const resetActivity = () => {
+      consecutiveAutoEpisodesRef.current = 0;
+    };
+    window.addEventListener('pointerdown', resetActivity, { passive: true });
+    window.addEventListener('keydown', resetActivity);
+    return () => {
+      window.removeEventListener('pointerdown', resetActivity);
+      window.removeEventListener('keydown', resetActivity);
+    };
+  }, [isTvMode]);
+
+  // Sleep Timer 1-second countdown (modes 1=30m, 2=60m, 3=90m)
+  useEffect(() => {
+    if (isTvMode || sleepTimerMode < 1 || sleepTimerMode > 3) return;
+    const timer = setInterval(() => {
+      setSleepRemainingSec(prev => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          executeWebSleepShutdown();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTvMode, sleepTimerMode]);
+
+  // «¿Sigues viendo?» 30-second countdown auto-sleep
+  useEffect(() => {
+    if (!isStillWatchingOpen) return;
+    const timer = setInterval(() => {
+      setStillWatchingCountdown(prev => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          executeWebSleepShutdown();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStillWatchingOpen]);
 
   // Pre-fetch available subtitles in the background (without putting anything over the video unless user requests it!)
   const fetchSubtitlesForMedia = async () => {
@@ -1698,6 +1813,28 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={handleCycleSleepTimer}
+            className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              sleepTimerMode > 0
+                ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
+            }`}
+            title="Temporizador para dormir: Off / 30 min / 60 min / 90 min / Al terminar"
+          >
+            <Moon
+              className={`w-3.5 h-3.5 ${sleepTimerMode > 0 ? 'text-indigo-300 fill-current' : 'text-amber-400'}`}
+            />
+            <span>
+              {sleepTimerMode === 0
+                ? 'Dormir'
+                : sleepTimerMode === 4
+                ? 'Al terminar'
+                : `${Math.max(1, Math.ceil(sleepRemainingSec / 60))}m`}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleTriggerAutoRotate}
             disabled={isRotatingMirror}
             className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
@@ -1778,6 +1915,54 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 }`}
               >
                 {currentActiveCue.text}
+              </div>
+            </div>
+          )}
+
+          {/* «¿Sigues viendo?» Inactivity Guard Overlay (pauses series binge & lets screen sleep after 30s) */}
+          {isStillWatchingOpen && (
+            <div className="absolute inset-0 z-20 bg-slate-950/92 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="max-w-md w-full bg-[#121726] border border-amber-500/40 rounded-2xl p-6 text-center shadow-2xl space-y-4">
+                <div className="w-12 h-12 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center mx-auto">
+                  <Moon className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="font-display text-xl font-bold text-white">¿Sigues viendo?</h3>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Pausamos la reproducción para que tu dispositivo pueda descansar. Se cerrará automáticamente en{' '}
+                    <span className="font-mono font-bold text-amber-400">{stillWatchingCountdown}s</span>.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      consecutiveAutoEpisodesRef.current = 0;
+                      setIsStillWatchingOpen(false);
+                      if (pendingAutoNextEpisode !== null) {
+                        setEpisode(pendingAutoNextEpisode);
+                        setElapsedSeconds(0);
+                        setResumeStartAt(0);
+                        setIframeKey(prev => prev + 1);
+                        setPendingAutoNextEpisode(null);
+                      } else {
+                        handleDirectPlayClick();
+                      }
+                    }}
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Sí, seguir viendo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={executeWebSleepShutdown}
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Moon className="w-4 h-4 text-indigo-300" />
+                    <span>Detener y dormir</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

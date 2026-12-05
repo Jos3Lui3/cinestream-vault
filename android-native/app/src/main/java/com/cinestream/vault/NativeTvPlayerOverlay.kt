@@ -34,11 +34,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
@@ -77,6 +80,7 @@ class NativeTvPlayerOverlay(
         fun onSelectEpisode(season: Int, episode: Int)
         fun onSelectSimilarMovie(imdbId: String)
         fun onRequestClosePlayer(finalSeconds: Int, durationSeconds: Int)
+        fun onPlaybackWakeLockChanged(keepScreenOn: Boolean)
         fun onFallbackToWebView(reason: String)
     }
 
@@ -130,6 +134,7 @@ class NativeTvPlayerOverlay(
         private const val PREF_AUDIO_BOOST = "audio_boost_level"
         private const val PREF_NIGHT_DIM = "night_dim_level"
         private const val PREF_SUBTITLE_SIZE = "subtitle_size_level"
+        private const val PREF_STILL_WATCHING_LIMIT = "still_watching_limit"
 
         private const val QUALITY_AUTO_MAX = -1
         private const val QUALITY_AUTO_ADAPTIVE = 0
@@ -139,6 +144,10 @@ class NativeTvPlayerOverlay(
         private val AUDIO_BOOST_MB = intArrayOf(0, 400, 800, 1200)
         private val NIGHT_DIM_ALPHAS = floatArrayOf(0f, 0.20f, 0.40f, 0.60f)
         private val SUBTITLE_SIZE_SP = floatArrayOf(18f, 22f, 28f)
+        // Sleep timer modes: 0=Off, 1=30m, 2=60m, 3=90m, 4=End of current video
+        private val SLEEP_TIMER_MINUTES = intArrayOf(0, 30, 60, 90, -1)
+        // Auto-pause series after N unattended consecutive episodes: 0=Off, 2, 3 (default)
+        private val STILL_WATCHING_OPTIONS = intArrayOf(0, 2, 3)
 
         private val posterExecutor = Executors.newFixedThreadPool(2)
 
@@ -178,7 +187,7 @@ class NativeTvPlayerOverlay(
         useController = false
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         setShutterBackgroundColor(Color.BLACK)
-        keepScreenOn = true
+        keepScreenOn = false
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -237,11 +246,17 @@ class NativeTvPlayerOverlay(
     private val drawerEpisodeScroll: ScrollView
     private val drawerEpisodeList: LinearLayout
 
-    // Sleek Right-Side Settings Panel (Quality, Speed, Aspect, Audio+, Night, Subtitles)
+    // Sleek Right-Side Settings Panel (Quality, Speed, Aspect, Audio+, Night, Subtitles, Sleep Timer, Still Watching)
     private val settingsPanel: LinearLayout
     private val settingsScrollView: ScrollView
     private val settingsRowsContainer: LinearLayout
     private val settingsRows: MutableList<SettingsRowViews> = mutableListOf()
+
+    // Centered "🌙 ¿Sigues viendo?" Auto-Sleep Prompt (Netflix-style inactivity guard)
+    private val stillWatchingCard: LinearLayout
+    private val stillWatchingSubtitle: TextView
+    private val stillWatchingContinueBtn: TextView
+    private val stillWatchingSleepBtn: TextView
 
     private val hudActions: MutableList<HudAction> = mutableListOf()
     private val seasonButtons: MutableList<Pair<Int, TextView>> = mutableListOf()
@@ -261,9 +276,9 @@ class NativeTvPlayerOverlay(
     private var currentTitle: String = ""
     private var currentResolutionText: String = "HD Nativo"
 
-    // Playback & Settings state
+    // Playback & Settings state (default to smart adaptive HD to prevent mid-stream stutters)
     private var availableVideoHeights: List<Int> = emptyList()
-    private var selectedQualityHeight: Int = QUALITY_AUTO_MAX
+    private var selectedQualityHeight: Int = QUALITY_AUTO_ADAPTIVE
     private var playbackSpeed: Float = 1.0f
     private var aspectMode: Int = prefs.getInt(PREF_ASPECT_MODE, 0).coerceIn(0, 2)
     private var audioBoostLevel: Int = prefs.getInt(PREF_AUDIO_BOOST, 0).coerceIn(0, 3)
@@ -311,6 +326,16 @@ class NativeTvPlayerOverlay(
     private var drawerFocusedSeasonIdx: Int = 0
     private var drawerFocusedEpisodeIdx: Int = 0
 
+    // Sleep Timer & "¿Sigues viendo?" Inactivity Auto-Sleep state
+    private var sleepTimerMode: Int = 0 // index into SLEEP_TIMER_MINUTES
+    private var sleepTimerDeadlineMs: Long = 0L
+    private var stillWatchingLimit: Int = prefs.getInt(PREF_STILL_WATCHING_LIMIT, 3)
+        .let { if (it in STILL_WATCHING_OPTIONS) it else 3 }
+    private var consecutiveAutoEpisodes: Int = 0
+    private var isStillWatchingVisible: Boolean = false
+    private var stillWatchingCountdownSec: Int = 30
+    private var stillWatchingFocusedBtn: Int = 0 // 0 = Continue, 1 = Sleep now
+
     // Settings panel focus state
     private var isSettingsOpen: Boolean = false
     private var focusedSettingsIndex: Int = 0
@@ -337,7 +362,7 @@ class NativeTvPlayerOverlay(
         override fun run() {
             if (!isActiveSession) return
             emitProgressNow()
-            mainHandler.postDelayed(this, 5000L)
+            mainHandler.postDelayed(this, 15_000L)
         }
     }
     private val nextEpisodeCountdownRunnable = object : Runnable {
@@ -346,11 +371,33 @@ class NativeTvPlayerOverlay(
             nextEpisodeCountdownSec--
             if (nextEpisodeCountdownSec <= 0) {
                 hideNextEpisodePrompt(markDismissed = false)
-                triggerNextEpisode()
+                consecutiveAutoEpisodes++
+                if (stillWatchingLimit > 0 && consecutiveAutoEpisodes >= stillWatchingLimit) {
+                    showStillWatchingPrompt()
+                } else {
+                    triggerNextEpisode(isAutoAdvance = true)
+                }
                 return
             }
             updateNextEpisodePromptUi()
             mainHandler.postDelayed(this, 1000L)
+        }
+    }
+    private val stillWatchingCountdownRunnable = object : Runnable {
+        override fun run() {
+            if (!isActiveSession || !isStillWatchingVisible) return
+            stillWatchingCountdownSec--
+            if (stillWatchingCountdownSec <= 0) {
+                executeSleepShutdown()
+                return
+            }
+            updateStillWatchingUi()
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
+    private val endedIdleAutoCloseRunnable = Runnable {
+        if (isActiveSession) {
+            executeSleepShutdown()
         }
     }
 
@@ -813,6 +860,62 @@ class NativeTvPlayerOverlay(
         settingsPanel.addView(settingsScrollView)
         container.addView(settingsPanel)
 
+        // Centered "🌙 ¿Sigues viendo?" Modal Card (prevents all-night TV / Fire Stick playback)
+        stillWatchingCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(246, 13, 16, 26))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(2), Color.parseColor("#F59E0B"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                dp(460),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+        val swTitle = TextView(context).apply {
+            text = "🌙 ¿Sigues viendo?"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        stillWatchingSubtitle = TextView(context).apply {
+            text = "Se detendrá automáticamente en 30s para apagar la pantalla."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(18))
+        }
+        val swBtnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        stillWatchingContinueBtn = createHudButton("▶ Sí, seguir viendo").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(46)
+            ).apply { rightMargin = dp(12) }
+            setOnClickListener { confirmStillWatching() }
+        }
+        stillWatchingSleepBtn = createHudButton("🌙 Detener y dormir").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(46)
+            )
+            setOnClickListener { executeSleepShutdown() }
+        }
+        swBtnRow.addView(stillWatchingContinueBtn)
+        swBtnRow.addView(stillWatchingSleepBtn)
+        stillWatchingCard.addView(swTitle)
+        stillWatchingCard.addView(stillWatchingSubtitle)
+        stillWatchingCard.addView(swBtnRow)
+        container.addView(stillWatchingCard)
+
         buildSettingsRows()
         applyAspectMode()
         applyNightDimMode()
@@ -980,7 +1083,7 @@ class NativeTvPlayerOverlay(
             endCreditsDismissedForCurrent = false
             introDismissedForCurrent = false
             availableVideoHeights = emptyList()
-            selectedQualityHeight = QUALITY_AUTO_MAX
+            selectedQualityHeight = QUALITY_AUTO_ADAPTIVE
             playbackSpeed = 1.0f
             subtitleOffsetMs = 0L
         }
@@ -1025,8 +1128,8 @@ class NativeTvPlayerOverlay(
                 }
             )
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(12_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
             .setDefaultRequestProperties(headers)
 
         // Stamp IP-bound ?token= / ?cast_token= onto static /pl/ sub-playlists and segments
@@ -1048,29 +1151,36 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // Lean Fire TV LoadControl: instant 1.0s startup, 15-30s smooth RAM buffer, zero back-buffer bloat
+        // Anti-stutter Fire TV LoadControl: fast 1.5s startup, deep 30-60s RAM cushion (48 MB cap),
+        // and 5.0s rebuffer threshold to eliminate repetitive 2-second stop-and-go stutters
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
-            .setBackBuffer(0, false)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBufferDurationsMs(30_000, 60_000, 1_500, 5_000)
+            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBackBuffer(5_000, false)
             .build()
 
-        // Start immediately at top HD bitrate (25 Mbps initial estimate)
+        // Smooth Adaptive Bitrate: start at crisp 1080p (12 Mbps initial) with 30% headroom (0.70f)
+        // so CDN/Wi-Fi dips step down cleanly instead of freezing
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(25_000_000L)
+            .setInitialBitrateEstimate(12_000_000L)
             .build()
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            2_000,
-            15_000,
             10_000,
-            0.85f
+            12_000,
+            15_000,
+            0.70f
         )
         val selector = DefaultTrackSelector(context, adaptiveFactory)
         trackSelector = selector
         applyQualitySelectionToSelector()
 
+        val retryPolicy = DefaultLoadErrorHandlingPolicy(4)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-        val player = ExoPlayer.Builder(context)
+            .setLoadErrorHandlingPolicy(retryPolicy)
+        val player = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setTrackSelector(selector)
             .setBandwidthMeter(bandwidthMeter)
@@ -1099,17 +1209,30 @@ class NativeTvPlayerOverlay(
                     }
                     Player.STATE_ENDED -> {
                         loadingOverlay.visibility = View.GONE
+                        updateScreenWakeLock(false)
                         emitProgressNow()
+                        // If Sleep Timer was set to "Fin de este video", sleep immediately now
+                        if (sleepTimerMode == 4) {
+                            executeSleepShutdown()
+                            return
+                        }
                         if (isSeriesContent && !nextEpisodeDismissedForCurrent && findNextEpisodeTarget() != null) {
-                            if (!isNextEpisodePromptVisible) {
+                            if (stillWatchingLimit > 0 && consecutiveAutoEpisodes + 1 >= stillWatchingLimit) {
+                                showStillWatchingPrompt()
+                            } else if (!isNextEpisodePromptVisible) {
                                 showNextEpisodePrompt(initialSeconds = 10)
                             }
-                        } else if (!isSeriesContent && !endCreditsDismissedForCurrent && endCreditMovies.isNotEmpty()) {
-                            if (!isEndCreditsVisible) {
-                                showEndCreditsPanel()
-                            }
                         } else {
-                            setHudVisible(true)
+                            if (!isSeriesContent && !endCreditsDismissedForCurrent && endCreditMovies.isNotEmpty()) {
+                                if (!isEndCreditsVisible) {
+                                    showEndCreditsPanel()
+                                }
+                            } else {
+                                setHudVisible(true)
+                            }
+                            // Auto-close player after 90s of post-ending inactivity so Fire TV enters sleep & turns off TV
+                            mainHandler.removeCallbacks(endedIdleAutoCloseRunnable)
+                            mainHandler.postDelayed(endedIdleAutoCloseRunnable, 90_000L)
                         }
                     }
                     else -> Unit
@@ -1120,12 +1243,15 @@ class NativeTvPlayerOverlay(
                 hasRenderedFirstFrame = true
                 silentRetryCount = 0
                 loadingOverlay.visibility = View.GONE
+                updateScreenWakeLock(exoPlayer?.isPlaying == true && !isStillWatchingVisible)
                 scheduleHudAutoHide()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateScreenWakeLock(isPlaying && isActiveSession && !isStillWatchingVisible)
                 refreshHudStyles()
                 if (isPlaying) {
+                    mainHandler.removeCallbacks(endedIdleAutoCloseRunnable)
                     scheduleHudAutoHide()
                 } else {
                     mainHandler.removeCallbacks(hideHudRunnable)
@@ -1206,11 +1332,20 @@ class NativeTvPlayerOverlay(
         val mediaItemBuilder = MediaItem.Builder()
             .setUri(Uri.parse(params.streamUrl))
         val lowerUrl = params.streamUrl.lowercase()
-        if (lowerUrl.contains(".m3u8") || lowerUrl.contains("/pl/") || lowerUrl.contains("/hls/")) {
+        val isHlsStream = lowerUrl.contains(".m3u8") || lowerUrl.contains("/pl/") || lowerUrl.contains("/hls/")
+        if (isHlsStream) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
-
-        player.setMediaItem(mediaItemBuilder.build())
+        val builtItem = mediaItemBuilder.build()
+        if (isHlsStream) {
+            val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .setLoadErrorHandlingPolicy(retryPolicy)
+                .createMediaSource(builtItem)
+            player.setMediaSource(hlsSource)
+        } else {
+            player.setMediaItem(builtItem)
+        }
         if (startPositionSeconds > 10) {
             player.seekTo(startPositionSeconds * 1000L)
         }
@@ -1220,7 +1355,7 @@ class NativeTvPlayerOverlay(
         mainHandler.removeCallbacks(tickerRunnable)
         mainHandler.removeCallbacks(progressSyncRunnable)
         mainHandler.post(tickerRunnable)
-        mainHandler.postDelayed(progressSyncRunnable, 5000L)
+        mainHandler.postDelayed(progressSyncRunnable, 15_000L)
     }
 
     private fun cancelPendingRetry() {
@@ -1243,12 +1378,15 @@ class NativeTvPlayerOverlay(
             hideNextEpisodePrompt(markDismissed = false)
             hideEndCreditsPanel(markDismissed = false)
             hideSkipIntroButton(markDismissed = false)
+            hideStillWatchingPrompt()
             nextEpisodeDismissedForCurrent = false
             endCreditsDismissedForCurrent = false
             introDismissedForCurrent = false
             mainHandler.removeCallbacks(hideHudRunnable)
             mainHandler.removeCallbacks(tickerRunnable)
             mainHandler.removeCallbacks(progressSyncRunnable)
+            mainHandler.removeCallbacks(endedIdleAutoCloseRunnable)
+            updateScreenWakeLock(false)
             releasePlayerOnly()
             if (clearSubtitles) {
                 subtitleCues = emptyList()
@@ -1260,10 +1398,91 @@ class NativeTvPlayerOverlay(
             nextEpisodeCard.visibility = View.GONE
             endCreditsPanel.visibility = View.GONE
             skipIntroButton.visibility = View.GONE
+            stillWatchingCard.visibility = View.GONE
             hudOverlay.visibility = View.GONE
             isHudVisible = false
             container.visibility = View.GONE
         }
+    }
+
+    private fun updateScreenWakeLock(shouldKeepOn: Boolean) {
+        if (playerView.keepScreenOn != shouldKeepOn) {
+            playerView.keepScreenOn = shouldKeepOn
+        }
+        callbacks.onPlaybackWakeLockChanged(shouldKeepOn)
+    }
+
+    private fun executeSleepShutdown() {
+        val player = exoPlayer
+        val posSec = ((player?.currentPosition ?: lastKnownPositionMs) / 1000L).toInt().coerceAtLeast(0)
+        val durSec = ((player?.duration ?: 0L).coerceAtLeast(0L) / 1000L).toInt()
+        sleepTimerMode = 0
+        sleepTimerDeadlineMs = 0L
+        consecutiveAutoEpisodes = 0
+        stopAndHide(clearSubtitles = true)
+        callbacks.onRequestClosePlayer(posSec, durSec)
+    }
+
+    private fun showStillWatchingPrompt() {
+        isStillWatchingVisible = true
+        stillWatchingCountdownSec = 30
+        stillWatchingFocusedBtn = 0
+        exoPlayer?.pause()
+        updateScreenWakeLock(false)
+        hideNextEpisodePrompt(markDismissed = false)
+        hideEndCreditsPanel(markDismissed = false)
+        hideSkipIntroButton(markDismissed = false)
+        setHudVisible(false)
+        updateStillWatchingUi()
+        stillWatchingCard.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(stillWatchingCountdownRunnable)
+        mainHandler.postDelayed(stillWatchingCountdownRunnable, 1000L)
+    }
+
+    private fun hideStillWatchingPrompt() {
+        isStillWatchingVisible = false
+        mainHandler.removeCallbacks(stillWatchingCountdownRunnable)
+        stillWatchingCard.visibility = View.GONE
+    }
+
+    private fun confirmStillWatching() {
+        consecutiveAutoEpisodes = 0
+        hideStillWatchingPrompt()
+        if (isSeriesContent && findNextEpisodeTarget() != null) {
+            triggerNextEpisode(isAutoAdvance = false)
+        } else {
+            exoPlayer?.play()
+        }
+    }
+
+    private fun updateStillWatchingUi() {
+        stillWatchingSubtitle.text =
+            "Llevas $stillWatchingLimit episodios seguidos sin actividad.\nSe detendrá en ${stillWatchingCountdownSec}s para apagar la pantalla."
+        val contFocused = stillWatchingFocusedBtn == 0
+        val sleepFocused = stillWatchingFocusedBtn == 1
+        stillWatchingContinueBtn.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            if (contFocused) {
+                setColor(Color.parseColor("#F59E0B"))
+                setStroke(dp(3), Color.WHITE)
+            } else {
+                setColor(Color.argb(190, 22, 27, 42))
+                setStroke(dp(1), Color.argb(65, 255, 255, 255))
+            }
+        }
+        stillWatchingContinueBtn.setTextColor(if (contFocused) Color.parseColor("#090A0F") else Color.WHITE)
+
+        stillWatchingSleepBtn.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            if (sleepFocused) {
+                setColor(Color.parseColor("#F59E0B"))
+                setStroke(dp(3), Color.WHITE)
+            } else {
+                setColor(Color.argb(190, 22, 27, 42))
+                setStroke(dp(1), Color.argb(65, 255, 255, 255))
+            }
+        }
+        stillWatchingSleepBtn.setTextColor(if (sleepFocused) Color.parseColor("#090A0F") else Color.WHITE)
     }
 
     // =========================================================================
@@ -1504,6 +1723,8 @@ class NativeTvPlayerOverlay(
             "aspect" to "Formato de imagen",
             "audio_boost" to "Audio+ (Potenciador)",
             "night_mode" to "Modo Noche (Brillo)",
+            "sleep_timer" to "Temporizador dormir",
+            "still_watching" to "¿Sigues viendo?",
             "subs_toggle" to "Subtítulos",
             "subs_size" to "Tamaño subtítulos",
             "subs_sync" to "Desfase subtítulos"
@@ -1650,6 +1871,21 @@ class NativeTvPlayerOverlay(
                 prefs.edit().putInt(PREF_NIGHT_DIM, nightDimLevel).apply()
                 applyNightDimMode()
             }
+            "sleep_timer" -> {
+                sleepTimerMode = (sleepTimerMode + delta + SLEEP_TIMER_MINUTES.size) % SLEEP_TIMER_MINUTES.size
+                val mins = SLEEP_TIMER_MINUTES[sleepTimerMode]
+                sleepTimerDeadlineMs = if (mins > 0) {
+                    System.currentTimeMillis() + mins * 60_000L
+                } else {
+                    0L
+                }
+            }
+            "still_watching" -> {
+                val curIdx = STILL_WATCHING_OPTIONS.indexOf(stillWatchingLimit).let { if (it < 0) 2 else it }
+                val nextIdx = (curIdx + delta + STILL_WATCHING_OPTIONS.size) % STILL_WATCHING_OPTIONS.size
+                stillWatchingLimit = STILL_WATCHING_OPTIONS[nextIdx]
+                prefs.edit().putInt(PREF_STILL_WATCHING_LIMIT, stillWatchingLimit).apply()
+            }
             "subs_toggle" -> {
                 subtitlesEnabled = !subtitlesEnabled
                 updateClockAndSubtitles()
@@ -1699,6 +1935,19 @@ class NativeTvPlayerOverlay(
                     2 -> "Noche (-40%)"
                     3 -> "Oscuro (-60%)"
                     else -> "Normal (100%)"
+                }
+                "sleep_timer" -> when (sleepTimerMode) {
+                    1, 2, 3 -> {
+                        val remMins = ((sleepTimerDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L + 1L).toInt()
+                        "🌙 $remMins min"
+                    }
+                    4 -> "🌙 Al terminar"
+                    else -> "Desactivado"
+                }
+                "still_watching" -> when (stillWatchingLimit) {
+                    2 -> "Cada 2 ep."
+                    3 -> "Cada 3 ep."
+                    else -> "Desactivado"
                 }
                 "subs_toggle" -> if (subtitlesEnabled) "Activados" else "Desactivados"
                 "subs_size" -> when (subtitleSizeLevel) {
@@ -1830,6 +2079,12 @@ class NativeTvPlayerOverlay(
         }
         if (audioBoostLevel > 0) parts.add("Audio+")
         if (nightDimLevel > 0) parts.add("Noche")
+        if (sleepTimerMode in 1..3 && sleepTimerDeadlineMs > 0L) {
+            val remMins = ((sleepTimerDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L + 1L).toInt()
+            parts.add("🌙 ${remMins}m")
+        } else if (sleepTimerMode == 4) {
+            parts.add("🌙 Fin")
+        }
         parts.add("▲ Barra de tiempo · ◀ ▶ buscar · OK pausar")
         metaBadgeView.text = parts.joinToString(" · ")
     }
@@ -1973,6 +2228,39 @@ class NativeTvPlayerOverlay(
         if (event.action != KeyEvent.ACTION_DOWN) {
             return isHandledKey
         }
+
+        // 0. Route D-pad inside "🌙 ¿Sigues viendo?" prompt when visible
+        if (isStillWatchingVisible) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    stillWatchingFocusedBtn = 0
+                    updateStillWatchingUi()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    stillWatchingFocusedBtn = 1
+                    updateStillWatchingUi()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (stillWatchingFocusedBtn == 0) {
+                        confirmStillWatching()
+                    } else {
+                        executeSleepShutdown()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    executeSleepShutdown()
+                    return true
+                }
+            }
+            return true
+        }
+
+        // Any active user key press proves the viewer is awake -> reset unattended episode counter & post-ending sleep timer
+        consecutiveAutoEpisodes = 0
+        mainHandler.removeCallbacks(endedIdleAutoCloseRunnable)
 
         // 1. Route D-pad inside Settings Panel when open
         if (isSettingsOpen) {
@@ -2321,8 +2609,11 @@ class NativeTvPlayerOverlay(
         callbacks.onSelectEpisode(season, episode)
     }
 
-    private fun triggerNextEpisode() {
+    private fun triggerNextEpisode(isAutoAdvance: Boolean = false) {
         if (!isSeriesContent) return
+        if (!isAutoAdvance) {
+            consecutiveAutoEpisodes = 0
+        }
         val target = findNextEpisodeTarget()
         if (target != null) {
             stopAndHide(clearSubtitles = true)
@@ -2629,6 +2920,12 @@ class NativeTvPlayerOverlay(
     }
 
     private fun updateClockAndSubtitles() {
+        // 0. Check active Sleep Timer deadline (30/60/90 min)
+        if (sleepTimerMode in 1..3 && sleepTimerDeadlineMs > 0L && System.currentTimeMillis() >= sleepTimerDeadlineMs) {
+            executeSleepShutdown()
+            return
+        }
+
         val player = exoPlayer ?: return
         val realPosMs = player.currentPosition.coerceAtLeast(0L)
         if (realPosMs > 1000L) {
