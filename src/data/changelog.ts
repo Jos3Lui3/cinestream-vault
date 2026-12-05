@@ -10,12 +10,25 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.18',
+    versionCode: 19,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Reproducción 1080p fluida igual a El Sitio (Web, Android y Fire TV)',
+    isCurrent: true,
+    highlights: [
+      'Aislamiento total del reproductor en Web y Android: mientras el video está abierto se ocultan las capas pesadas y desenfoques de fondo de La App, se pausan los refrescos por eco de la nube (Firestore / E2EE) y las escrituras pesadas en almacenamiento local para que toda la CPU/GPU quede dedicada al video.',
+      'Alineado el reproductor embebido con la política oficial de origen de El Sitio (referrerPolicy="origin") y corregido un bucle de recarga en las recomendaciones de créditos finales que disparaba re-renderizados durante las películas.',
+      'Eliminado el parche de búfer forzado (45–60s) en Android que disparaba el límite anti-descarga (HTTP 429) de El Sitio y reiniciaba la película desde el minuto 0:00; Android vuelve al motor nativo limpio de El Sitio (como en la v1.0.12).',
+      'Ajustado el búfer máximo de Fire TV a 28 segundos (ventana segura de 6 segmentos de El Sitio) con arranque de 1.5s y recuperación de 4s para evitar bloqueos HTTP 429 también en Fire Stick.',
+    ],
+  },
+  {
     version: '1.0.17',
     versionCode: 18,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Optimización total anti-congelamiento en Android (teléfono y tablet) + búfer HLS suavizado',
-    isCurrent: true,
     highlights: [
       'Corregido el vaciado de caché en RAM durante la reproducción (onTrimMemory): en teléfonos y tablets Android ya nunca limpia la memoria del WebView mientras hay un video activo, evitando pausas y saltos bruscos.',
       'Escudo anti-QR ultraligero durante el video: ahora se pausa automáticamente mientras el video está reproduciéndose (en lugar de escanear y recalcular el diseño cada medio segundo), liberando hasta un 98% de carga del hilo principal de WebView.',

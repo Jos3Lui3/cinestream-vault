@@ -171,6 +171,20 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const lastElapsedUiUpdateMsRef = useRef<number>(0);
   const latestElapsedSecRef = useRef<number>(elapsedSeconds);
   latestElapsedSecRef.current = elapsedSeconds;
+  const seasonRef = useRef<number>(season);
+  seasonRef.current = season;
+  const episodeRef = useRef<number>(episode);
+  episodeRef.current = episode;
+  const durationSecondsRef = useRef<number>(durationSeconds);
+  durationSecondsRef.current = durationSeconds;
+  const catalogRef = useRef<MediaItem[]>(catalog);
+  catalogRef.current = catalog;
+  const sagasRef = useRef<MovieSaga[] | undefined>(sagas);
+  sagasRef.current = sagas;
+  const onRegisterCatalogItemsRef = useRef(onRegisterCatalogItems);
+  onRegisterCatalogItemsRef.current = onRegisterCatalogItems;
+  const itemGenresRef = useRef<string[]>(item.genres);
+  itemGenresRef.current = item.genres;
   const showFloatingSubOverlayRef = useRef<boolean>(false);
 
   // On-demand Subtitle Search, AI Translation & Optional Overlay State
@@ -257,6 +271,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         }));
 
   const currentEpisodeObj = currentSeasonEpisodes.find(ep => ep.episode === episode);
+  const currentSeasonEpisodesLenRef = useRef<number>(currentSeasonEpisodes.length);
+  currentSeasonEpisodesLenRef.current = currentSeasonEpisodes.length;
 
   const embedUrl = buildVidSrcEmbedUrl({
     domain: activeDomain,
@@ -434,11 +450,12 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         }
       }
 
-      let nextDuration = durationSeconds;
+      let nextDuration = durationSecondsRef.current;
       if (!Number.isNaN(totalDurSec) && totalDurSec > 60) {
         const cleanDur = Math.floor(totalDurSec);
-        if (cleanDur !== durationSeconds) {
+        if (cleanDur !== durationSecondsRef.current) {
           nextDuration = cleanDur;
+          durationSecondsRef.current = cleanDur;
           setDurationSeconds(cleanDur);
         }
       }
@@ -450,7 +467,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         const isCriticalState =
           status === 'paused' || status === 'completed' || status === 'seeked';
 
-        if (isCriticalState || now - lastElapsedUiUpdateMsRef.current >= 2_000) {
+        if (isCriticalState || now - lastElapsedUiUpdateMsRef.current >= 5_000) {
           lastElapsedUiUpdateMsRef.current = now;
           setElapsedSeconds(prev => (prev === cleanSec ? prev : cleanSec));
         }
@@ -462,8 +479,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           lastAutoPersistMsRef.current = now;
           persistCurrentProgress(
             cleanSec,
-            info?.season ? Number(info.season) : season,
-            info?.episode ? Number(info.episode) : episode,
+            info?.season ? Number(info.season) : seasonRef.current,
+            info?.episode ? Number(info.episode) : episodeRef.current,
             nextDuration,
             isCriticalState
           );
@@ -476,8 +493,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           return;
         }
         if (item.type === 'series') {
-          const nextEp = (info?.episode ? Number(info.episode) : episode) + 1;
-          const maxEpInSeason = currentSeasonEpisodes.length || 10;
+          const nextEp = (info?.episode ? Number(info.episode) : episodeRef.current) + 1;
+          const maxEpInSeason = currentSeasonEpisodesLenRef.current || 10;
           if (nextEp <= maxEpInSeason) {
             consecutiveAutoEpisodesRef.current += 1;
             if (!isTvMode && consecutiveAutoEpisodesRef.current >= 3) {
@@ -502,7 +519,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     window.addEventListener('message', handleVidSrcMessage);
     return () => window.removeEventListener('message', handleVidSrcMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [season, episode, durationSeconds, item.type, isTvMode]);
+  }, [item.type, isTvMode]);
 
   // Execute clean sleep shutdown: save progress, pause stream, release Android wake lock, and close player
   const executeWebSleepShutdown = () => {
@@ -532,7 +549,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   useEffect(() => {
     if (isTvMode) return;
     const shouldKeepAwake =
-      (livePlayerStatus === 'playing' || livePlayerStatus === 'seeked') && !isStillWatchingOpen;
+      livePlayerStatus !== 'paused' && livePlayerStatus !== 'completed' && !isStillWatchingOpen;
     window.CineStreamNative?.setKeepScreenOn?.(shouldKeepAwake);
   }, [isTvMode, livePlayerStatus, isStillWatchingOpen]);
 
@@ -1090,7 +1107,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     let cancelled = false;
 
     const loadSkipSegments = async () => {
-      const isAnimeTitle = item.genres.some(g =>
+      const isAnimeTitle = itemGenresRef.current.some(g =>
         /anime|animaci|animation/i.test(g)
       );
       const cacheKey = `skip_v1:${item.imdbId}:${item.type}:${season}:${episode}`;
@@ -1153,7 +1170,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isTvMode, item.imdbId, item.type, item.title, item.genres, season, episode]);
+  }, [isTvMode, item.imdbId, item.type, item.title, season, episode]);
 
   // Precompute End-Credits Recommendations for Movies (prioritizing exact next entry in a Saga, then live IMDb similars)
   useEffect(() => {
@@ -1172,7 +1189,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     const seen = new Set<string>([targetId]);
 
     // 1. Check if movie belongs to any Saga -> put exact NEXT entry first!
-    for (const saga of sagas || []) {
+    for (const saga of sagasRef.current || []) {
       const flat = saga.subLevels.flatMap(lvl => lvl.entries);
       const currentIdx = flat.findIndex(e => e.imdbId.toLowerCase() === targetId);
       if (currentIdx >= 0) {
@@ -1240,7 +1257,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         const params = new URLSearchParams({
           imdbId: item.imdbId,
           type: 'movie',
-          genres: item.genres.join(','),
+          genres: itemGenresRef.current.join(','),
           year: item.year.slice(0, 4),
           offset: '0',
           limit: '10'
@@ -1251,8 +1268,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         if (cancelled) return;
         const merged = [...seeded];
         const liveItems = Array.isArray(data.items) ? data.items : [];
-        if (liveItems.length > 0 && onRegisterCatalogItems) {
-          onRegisterCatalogItems(liveItems);
+        if (liveItems.length > 0 && onRegisterCatalogItemsRef.current) {
+          onRegisterCatalogItemsRef.current(liveItems);
         }
         for (const cand of liveItems) {
           const cid = cand.imdbId.toLowerCase();
@@ -1263,9 +1280,10 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
           if (merged.length >= 6) break;
         }
         // Local catalog fallback if API returned few items
-        if (merged.length < 4 && catalog && catalog.length > 0) {
-          const curGenres = new Set(item.genres.map(g => g.toLowerCase()));
-          for (const cand of catalog) {
+        const latestCatalog = catalogRef.current;
+        if (merged.length < 4 && latestCatalog && latestCatalog.length > 0) {
+          const curGenres = new Set(itemGenresRef.current.map(g => g.toLowerCase()));
+          for (const cand of latestCatalog) {
             if (cand.type !== 'movie') continue;
             const cid = cand.imdbId.toLowerCase();
             if (seen.has(cid)) continue;
@@ -1286,7 +1304,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isTvMode, item.imdbId, item.type, item.genres, item.year, sagas, catalog, onRegisterCatalogItems]);
+  }, [isTvMode, item.imdbId, item.type, item.year]);
 
   // Bridge Native Fire TV ExoPlayer events (started, progress, next server, select episode, play similar, closed, fallback) & VTT subtitles
   const nativeBridgeCallbacksRef = useRef({
@@ -1518,8 +1536,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               title={`Reproductor ${item.title}`}
               tabIndex={-1}
               sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
-              referrerPolicy="no-referrer"
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              referrerPolicy="origin"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; accelerometer; gyroscope"
               allowFullScreen
               className="block w-full h-full border-0"
             />
@@ -1530,8 +1548,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               src={embedUrl}
               title={`Reproductor ${item.title}`}
               tabIndex={-1}
-              referrerPolicy="no-referrer"
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              referrerPolicy="origin"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; accelerometer; gyroscope"
               allowFullScreen
               className="block w-full h-full border-0"
             />
@@ -1912,7 +1930,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         {/* 100% CLEAN, UNOBSTRUCTED NATIVE PLAYER OF EL SITIO (ZERO OVERLAYS BLOCKING TOUCHES!) */}
         <div
           ref={playerContainerRef}
-          className={`relative w-full bg-black rounded-xl overflow-hidden border shadow-2xl transition-all ${
+          className={`relative w-full bg-black border ${
             pulseVideoFrame
               ? 'border-amber-400 ring-2 ring-amber-400/60'
               : 'border-slate-800'
@@ -1926,8 +1944,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               title={`Reproductor ${item.title}`}
               tabIndex={isTvMode ? -1 : undefined}
               sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
-              referrerPolicy="no-referrer"
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              referrerPolicy="origin"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; accelerometer; gyroscope"
               allowFullScreen
               className="w-full h-full border-0"
             />
@@ -1938,8 +1956,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               src={embedUrl}
               title={`Reproductor ${item.title}`}
               tabIndex={isTvMode ? -1 : undefined}
-              referrerPolicy="no-referrer"
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+              referrerPolicy="origin"
+              allow="autoplay; fullscreen; picture-in-picture; encrypted-media; accelerometer; gyroscope"
               allowFullScreen
               className="w-full h-full border-0"
             />
@@ -2721,34 +2739,6 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onChangeAdShield('strict');
-                    setIframeKey(prev => prev + 1);
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                    adShieldLevel === 'strict'
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Anti-Popups (Chrome)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeAdShield('proxy');
-                    setIframeKey(prev => prev + 1);
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                    adShieldLevel === 'proxy'
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Proxy Anti-Ad
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     onChangeAdShield('firefox_native');
                     setIframeKey(prev => prev + 1);
                   }}
@@ -2758,21 +2748,35 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  Nativo Firefox / APK
+                  Directo (Recomendado)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeAdShield('strict');
+                    setIframeKey(prev => prev + 1);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    adShieldLevel === 'strict' || adShieldLevel === 'proxy'
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Sandbox (Opcional)
                 </button>
               </div>
             </div>
 
             {adShieldLevel === 'strict' || adShieldLevel === 'proxy' ? (
-              <p className="text-[11px] text-emerald-300/90 leading-relaxed">
-                Bloqueo físico de ventanas emergentes activo para Chrome/Móvil. Si un espejo pide
-                desactivar sandbox, cambia de espejo abajo (ej. vidsrc.cc o vidsrc.icu) o usa
-                Firefox / la APK.
+              <p className="text-[11px] text-amber-300/90 leading-relaxed">
+                Modo Sandbox activo: bloquea ventanas emergentes pero muchos servidores de El Sitio
+                no reproducen correctamente en este modo. Si falla o se pausa, usa «Directo
+                (Recomendado)».
               </p>
             ) : (
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Sin sandbox: recomendado solo para Firefox con bloqueador de anuncios o la APK
-                nativa. En Chrome, activa «Anti-Popups (Chrome)» para evitar pestañas de anuncios.
+              <p className="text-[11px] text-emerald-300/90 leading-relaxed">
+                Modo Directo activo (100% compatible con El Sitio en Web, Firefox y APK). Para
+                bloquear anuncios en navegador Web, usa Firefox o Brave con bloqueador.
               </p>
             )}
 

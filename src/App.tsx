@@ -372,17 +372,10 @@ export default function App() {
           ]);
           const perDeviceShieldKey = 'cinestream_ad_shield_override_v1';
           const explicitDeviceShield = localStorage.getItem(perDeviceShieldKey) as AdShieldMode | null;
-          const ua = navigator.userAgent.toLowerCase();
-          const hasNativeBlocker =
-            ua.includes('firefox') || ua.includes('fxios') || isInsideNativeAndroidApk();
           const effectiveShield: AdShieldMode =
-            explicitDeviceShield === 'strict' ||
-            explicitDeviceShield === 'proxy' ||
-            explicitDeviceShield === 'firefox_native'
+            explicitDeviceShield === 'strict' || explicitDeviceShield === 'firefox_native'
               ? explicitDeviceShield
-              : hasNativeBlocker
-                ? parsed.adShieldLevel || 'firefox_native'
-                : 'strict';
+              : 'firefox_native';
           return {
             ...parsed,
             adShieldLevel: effectiveShield,
@@ -394,11 +387,7 @@ export default function App() {
     } catch {
       // Ignore storage parse error
     }
-    const uaInit = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-    const defaultShieldForBrowser: AdShieldMode =
-      uaInit.includes('firefox') || uaInit.includes('fxios') || isInsideNativeAndroidApk()
-        ? 'firefox_native'
-        : 'strict';
+    const defaultShieldForBrowser: AdShieldMode = 'firefox_native';
     return {
       accountKey: 'personal-cinema',
       displayName: 'Mi Cine Personal',
@@ -555,6 +544,22 @@ export default function App() {
     episode?: number;
     startFromZero?: boolean;
   } | null>(null);
+  const activePlayerOpenRef = useRef<boolean>(false);
+  activePlayerOpenRef.current = Boolean(activePlayerItem);
+  const savedPrePlayerScrollYRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (activePlayerItem) {
+      savedPrePlayerScrollYRef.current = window.scrollY || document.documentElement.scrollTop || 0;
+      return;
+    }
+    if (savedPrePlayerScrollYRef.current > 0) {
+      const targetY = savedPrePlayerScrollYRef.current;
+      window.requestAnimationFrame(() => {
+        window.scrollTo(0, targetY);
+      });
+    }
+  }, [activePlayerItem]);
   const [isImdbModalOpen, setIsImdbModalOpen] = useState<boolean>(false);
   const [isLegalModalOpen, setIsLegalModalOpen] = useState<boolean>(false);
   const [isTvQrModalOpen, setIsTvQrModalOpen] = useState<boolean>(false);
@@ -941,7 +946,7 @@ export default function App() {
           onVaultChanged: vault => {
             isApplyingCloudSnapshotRef.current = true;
             try {
-              setAccount(prev => {
+              const buildNextAccount = (prev: UserVaultAccount): UserVaultAccount => {
                 const nextCast: TvCastQueueItem | null =
                   vault.tvCastType && vault.tvCastType !== 'none' && vault.tvCastImdbId
                     ? {
@@ -954,7 +959,7 @@ export default function App() {
                         sentFromDevice: vault.tvCastSentBy || 'Otro dispositivo'
                       }
                     : null;
-                const next: UserVaultAccount = {
+                return {
                   ...prev,
                   displayName: vault.displayName || prev.displayName,
                   activeDomain: vault.activeDomain || prev.activeDomain,
@@ -966,28 +971,36 @@ export default function App() {
                   adShieldLevel: prev.adShieldLevel,
                   tvCastQueue: nextCast
                 };
-                accountRef.current = next;
-                return next;
-              });
-              if (vault.activeDomain) setActiveDomain(vault.activeDomain);
-              if (vault.animeExternalDomain && /^https?:\/\//i.test(vault.animeExternalDomain)) {
-                try {
-                  localStorage.setItem(ANIME_EXTERNAL_DOMAIN_KEY, vault.animeExternalDomain);
-                  setLocalAnimeDomain(vault.animeExternalDomain);
-                  window.dispatchEvent(new CustomEvent('cinestream:remote-vault-applied'));
-                } catch {
-                  // Ignore storage error
-                }
-              }
-              const nextPrefs: UserUiPreferences = {
-                uiLanguage: vault.uiLanguage || uiPrefsRef.current.uiLanguage,
-                subtitleLanguage: vault.subtitleLanguage || uiPrefsRef.current.subtitleLanguage,
-                subtitleDsLang: vault.subtitleDsLang || uiPrefsRef.current.subtitleDsLang,
-                subtitleFontSize: vault.subtitleFontSize || uiPrefsRef.current.subtitleFontSize
               };
-              setUiPrefs(nextPrefs);
-              uiPrefsRef.current = nextPrefs;
-              saveStoredUiPreferences(nextPrefs);
+
+              if (activePlayerOpenRef.current) {
+                accountRef.current = buildNextAccount(accountRef.current);
+              } else {
+                setAccount(prev => {
+                  const next = buildNextAccount(prev);
+                  accountRef.current = next;
+                  return next;
+                });
+                if (vault.activeDomain) setActiveDomain(vault.activeDomain);
+                if (vault.animeExternalDomain && /^https?:\/\//i.test(vault.animeExternalDomain)) {
+                  try {
+                    localStorage.setItem(ANIME_EXTERNAL_DOMAIN_KEY, vault.animeExternalDomain);
+                    setLocalAnimeDomain(vault.animeExternalDomain);
+                    window.dispatchEvent(new CustomEvent('cinestream:remote-vault-applied'));
+                  } catch {
+                    // Ignore storage error
+                  }
+                }
+                const nextPrefs: UserUiPreferences = {
+                  uiLanguage: vault.uiLanguage || uiPrefsRef.current.uiLanguage,
+                  subtitleLanguage: vault.subtitleLanguage || uiPrefsRef.current.subtitleLanguage,
+                  subtitleDsLang: vault.subtitleDsLang || uiPrefsRef.current.subtitleDsLang,
+                  subtitleFontSize: vault.subtitleFontSize || uiPrefsRef.current.subtitleFontSize
+                };
+                setUiPrefs(nextPrefs);
+                uiPrefsRef.current = nextPrefs;
+                saveStoredUiPreferences(nextPrefs);
+              }
             } finally {
               setTimeout(() => {
                 isApplyingCloudSnapshotRef.current = false;
@@ -1017,11 +1030,9 @@ export default function App() {
                 Boolean(existingVault) && !hasAppliedFirstCloudWatchRef.current;
               hasAppliedFirstCloudWatchRef.current = true;
 
-              setAccount(prev => {
+              const mergeAccountProgress = (prev: UserVaultAccount): UserVaultAccount => {
                 if (isFirstSnapshotForExistingVault) {
-                  const next = { ...prev, watchProgress: filteredRemote };
-                  accountRef.current = next;
-                  return next;
+                  return { ...prev, watchProgress: filteredRemote };
                 }
                 const base: Record<string, WatchProgressEntry> = { ...(prev.watchProgress || {}) };
                 for (const oldCloudId of Array.from(prevCloudWatchIdsRef.current)) {
@@ -1033,10 +1044,19 @@ export default function App() {
                   delete base[delId];
                 }
                 const nextProgress = mergeWatchProgressMaps(base, filteredRemote);
-                const next = { ...prev, watchProgress: nextProgress };
-                accountRef.current = next;
-                return next;
-              });
+                return { ...prev, watchProgress: nextProgress };
+              };
+
+              if (activePlayerOpenRef.current) {
+                // Keep accountRef in sync silently without re-rendering the 4,700-line App tree mid-video
+                accountRef.current = mergeAccountProgress(accountRef.current);
+              } else {
+                setAccount(prev => {
+                  const next = mergeAccountProgress(prev);
+                  accountRef.current = next;
+                  return next;
+                });
+              }
               prevCloudWatchIdsRef.current = new Set(Object.keys(filteredRemote));
             } finally {
               setTimeout(() => {
@@ -1162,34 +1182,36 @@ export default function App() {
               const isFirst = !hasAppliedFirstCloudHistoryRef.current;
               hasAppliedFirstCloudHistoryRef.current = true;
 
-              setWatchHistory(prev => {
-                const mergedMap = new Map<string, WatchHistoryItem>();
-                if (!isFirst || filteredRemote.length === 0) {
-                  for (const localItem of prev) {
-                    if (
-                      !prevCloudHistoryIdsRef.current.has(localItem.imdbId) &&
-                      !recentlyDeletedHistoryIdsRef.current.has(localItem.imdbId)
-                    ) {
-                      mergedMap.set(localItem.imdbId, localItem);
+              if (!activePlayerOpenRef.current) {
+                setWatchHistory(prev => {
+                  const mergedMap = new Map<string, WatchHistoryItem>();
+                  if (!isFirst || filteredRemote.length === 0) {
+                    for (const localItem of prev) {
+                      if (
+                        !prevCloudHistoryIdsRef.current.has(localItem.imdbId) &&
+                        !recentlyDeletedHistoryIdsRef.current.has(localItem.imdbId)
+                      ) {
+                        mergedMap.set(localItem.imdbId, localItem);
+                      }
                     }
                   }
-                }
-                for (const [id, remoteItem] of remoteMap.entries()) {
-                  const existing = mergedMap.get(id);
-                  if (
-                    !existing ||
-                    new Date(remoteItem.viewedAt).getTime() >=
-                      new Date(existing.viewedAt).getTime()
-                  ) {
-                    mergedMap.set(id, remoteItem);
+                  for (const [id, remoteItem] of remoteMap.entries()) {
+                    const existing = mergedMap.get(id);
+                    if (
+                      !existing ||
+                      new Date(remoteItem.viewedAt).getTime() >=
+                        new Date(existing.viewedAt).getTime()
+                    ) {
+                      mergedMap.set(id, remoteItem);
+                    }
                   }
-                }
-                const next = Array.from(mergedMap.values())
-                  .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime())
-                  .slice(0, 250);
-                saveWatchHistory(activeProfileIdRef.current, next);
-                return next;
-              });
+                  const next = Array.from(mergedMap.values())
+                    .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime())
+                    .slice(0, 250);
+                  saveWatchHistory(activeProfileIdRef.current, next);
+                  return next;
+                });
+              }
               prevCloudHistoryIdsRef.current = new Set(filteredRemote.map(e => e.imdbId));
             } finally {
               setTimeout(() => {
@@ -1197,7 +1219,11 @@ export default function App() {
               }, 50);
             }
           },
-          onSyncActivity: iso => setLastCloudSyncAt(iso)
+          onSyncActivity: iso => {
+            if (!activePlayerOpenRef.current) {
+              setLastCloudSyncAt(iso);
+            }
+          }
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -1476,7 +1502,9 @@ export default function App() {
     };
     void loadLiveHero();
     const refreshTimer = setInterval(() => {
-      void loadLiveHero();
+      if (!activePlayerOpenRef.current) {
+        void loadLiveHero();
+      }
     }, 20 * 60 * 1000);
     return () => {
       active = false;
@@ -1946,10 +1974,12 @@ export default function App() {
   useEffect(() => {
     if (!e2eeSecret) return;
     const pollTimer = setInterval(() => {
-      void pullEncryptedVaultIfNewer();
+      if (!activePlayerOpenRef.current) {
+        void pullEncryptedVaultIfNewer();
+      }
     }, 20000);
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !activePlayerOpenRef.current) {
         void pullEncryptedVaultIfNewer();
       }
     };
@@ -2069,10 +2099,12 @@ export default function App() {
     const shouldWriteCloud = isImmediate || now - lastWatchCloudWriteMsRef.current >= 25_000;
     if (shouldWriteCloud) {
       lastWatchCloudWriteMsRef.current = now;
-      try {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(nextAccount));
-      } catch {
-        // Ignore storage quota errors
+      if (isImmediate) {
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...nextAccount, pinCode: '' }));
+        } catch {
+          // Ignore storage quota errors
+        }
       }
       const uid = cloudUserRef.current?.uid;
       if (uid && cloudUserRef.current?.emailVerified && !isApplyingCloudSnapshotRef.current) {
@@ -2783,7 +2815,7 @@ export default function App() {
       }`}
     >
       {/* Netflix / Prime Video-Style Vertical Rail for Amazon Fire TV Stick */}
-      {isTvMode && (
+      {isTvMode && !activePlayerItem && (
         <TvNavigationRail
           activeSection={activeTvRailSection}
           activeProfileName={activeProfile?.name || 'Principal'}
@@ -2795,9 +2827,9 @@ export default function App() {
         />
       )}
 
-      {/* Top Bar Contract (Mobile & Desktop — hidden in clean Fire TV Mode) */}
+      {/* Top Bar Contract (Mobile & Desktop — hidden in clean Fire TV Mode & during active video playback) */}
       {!isTvMode && (
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-8 px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80">
+      <header className={`${activePlayerItem ? 'hidden' : 'sticky'} top-0 z-30 flex items-center justify-between gap-8 px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80`}>
         {/* Zone 1: Single text element Brand wordmark */}
         <a
           href="#explorar"
@@ -2863,12 +2895,14 @@ export default function App() {
       </header>
       )}
 
-      {/* Main Content Container */}
+      {/* Main Content Container (display:none during active video playback so Chromium/WebView drops 100% of background GPU/blur layers) */}
       <main
         className={
-          isTvMode
-            ? 'flex-1 w-full pl-[236px] pr-8 py-6 flex flex-col gap-8'
-            : 'flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 flex flex-col gap-8'
+          activePlayerItem
+            ? 'hidden'
+            : isTvMode
+              ? 'flex-1 w-full pl-[236px] pr-8 py-6 flex flex-col gap-8'
+              : 'flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 flex flex-col gap-8'
         }
       >
         {/* Compact Status & PWA Toolbar (Hidden in clean Fire TV Mode) */}
@@ -4357,8 +4391,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Quiet Editorial Footer (Hidden in clean Fire TV Mode) */}
-      {!isTvMode && (
+      {/* Quiet Editorial Footer (Hidden in clean Fire TV Mode & during active video playback) */}
+      {!isTvMode && !activePlayerItem && (
       <footer className="max-w-7xl w-full mx-auto px-6 pt-12 pb-6 mt-12 border-t border-slate-800/60 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
         <span>
           {t.footer.tagline} ({activeDomain})
@@ -4392,8 +4426,8 @@ export default function App() {
       </footer>
       )}
 
-      {/* Mobile & Android Fixed Bottom Navigation Bar (< md:, hidden in Fire TV Mode) */}
-      {!isTvMode && (
+      {/* Mobile & Android Fixed Bottom Navigation Bar (< md:, hidden in Fire TV Mode & during active video playback) */}
+      {!isTvMode && !activePlayerItem && (
       <nav
         aria-label="Navegación móvil"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 items-center min-h-[4rem] pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] px-1"

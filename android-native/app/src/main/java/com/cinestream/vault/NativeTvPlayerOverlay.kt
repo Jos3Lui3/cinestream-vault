@@ -1151,13 +1151,12 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // Anti-stutter Fire TV LoadControl: fast 1.5s startup, deep 30-60s RAM cushion (48 MB cap),
-        // and 5.0s rebuffer threshold to eliminate repetitive 2-second stop-and-go stutters
+        // Rate-limit-safe Fire TV LoadControl: stays inside El Sitio's 6-segment (~28s) CDN window
+        // so ExoPlayer never trips HTTP 429 throttling, with fast 1.5s start and solid 4.0s rebuffer recovery
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 60_000, 1_500, 5_000)
-            .setTargetBufferBytes(48 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .setBackBuffer(5_000, false)
+            .setBufferDurationsMs(15_000, 28_000, 1_500, 4_000)
+            .setBackBuffer(0, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         // Smooth Adaptive Bitrate: start at crisp 1080p (12 Mbps initial) with 30% headroom (0.70f)

@@ -747,49 +747,6 @@ class MainActivity : AppCompatActivity() {
           var IS_TV = $isTvJs;
           try{ window.open = function(){ return null; }; }catch(e){}
 
-          // On Android Mobile & Tablet (!IS_TV), soften El Sitio's aggressive Hls.js config
-          // (more buffer cushion, 30% ABR headroom, prefetch next chunk) so 1080p/720p never stutters
-          if(!IS_TV){
-            try{
-              var _rawHls = window.Hls;
-              var wrapHls = function(OrigHls){
-                if(!OrigHls || OrigHls.__csWrapped) return OrigHls;
-                var PatchedHls = function(cfg){
-                  var nextCfg = Object.assign({}, cfg || {});
-                  nextCfg.maxBufferLength = Math.max(Number(nextCfg.maxBufferLength || 30), 45);
-                  nextCfg.maxMaxBufferLength = Math.max(Number(nextCfg.maxMaxBufferLength || 30), 60);
-                  nextCfg.abrBandWidthFactor = 0.72;
-                  nextCfg.abrBandWidthUpFactor = 0.70;
-                  nextCfg.startFragPrefetch = true;
-                  nextCfg.maxStarvationDelay = 4;
-                  nextCfg.maxLoadingDelay = 4;
-                  var inst = new OrigHls(nextCfg);
-                  try{
-                    if(inst && inst.config){
-                      var _mb = nextCfg.maxBufferLength;
-                      Object.defineProperty(inst.config, 'maxBufferLength', {
-                        configurable: true,
-                        get: function(){ return _mb; },
-                        set: function(v){ _mb = Math.max(Number(v) || 45, 45); }
-                      });
-                    }
-                  }catch(e){}
-                  return inst;
-                };
-                PatchedHls.prototype = OrigHls.prototype;
-                Object.setPrototypeOf(PatchedHls, OrigHls);
-                PatchedHls.__csWrapped = true;
-                return PatchedHls;
-              };
-              Object.defineProperty(window, 'Hls', {
-                configurable: true,
-                get: function(){ return _rawHls; },
-                set: function(val){ _rawHls = wrapHls(val); }
-              });
-              if(_rawHls) _rawHls = wrapHls(_rawHls);
-            }catch(e){}
-          }
-
           // On Fire TV, capture loaded WebVTT/SRT subtitles from El Sitio and relay to Native ExoPlayer
           if(IS_TV && typeof window.fetch === 'function'){
             try{
