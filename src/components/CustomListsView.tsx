@@ -450,7 +450,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
               {isContinueWatchingActive
                 ? 'Tus videos con progreso guardado en tus dispositivos.'
                 : isHistoryActive
-                ? 'Todo lo que has abierto o visto permanece guardado aquí aunque lo quites de Continuar Viendo o de tus listas.'
+                ? 'Todo lo que has reproducido permanece guardado aquí aunque lo quites de Continuar Viendo o de tus listas.'
                 : activeList?.description}
             </p>
           </div>
@@ -833,7 +833,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
               ? isContinueWatchingActive
                 ? 'Cuando reproduzcas una película, serie o anime aparecerá aquí automáticamente para retomarla en cualquier dispositivo.'
                 : isHistoryActive
-                ? 'Cada película, serie o anime que abras o reproduzcas se guardará aquí automáticamente aunque lo quites de otras listas.'
+                ? 'Cada película, serie o anime que reproduzcas se guardará aquí automáticamente aunque lo quites de otras listas.'
                 : 'Mantén presionado cualquier título en Inicio, IMDb o Anime para agregarlo aquí, o usa los accesos rápidos de abajo.'
               : 'Restablece los filtros activos para volver a ver todos los títulos guardados.'}
           </p>

@@ -20,6 +20,7 @@ interface LiveHlsPlayerProps {
   quality?: string;
   onClose?: () => void;
   onTryNextChannel?: () => void;
+  onFatalError?: () => void;
 }
 
 export const LiveHlsPlayer: React.FC<LiveHlsPlayerProps> = ({
@@ -29,7 +30,8 @@ export const LiveHlsPlayer: React.FC<LiveHlsPlayerProps> = ({
   logo,
   quality,
   onClose,
-  onTryNextChannel
+  onTryNextChannel,
+  onFatalError
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -127,6 +129,7 @@ export const LiveHlsPlayer: React.FC<LiveHlsPlayerProps> = ({
               'Esta señal no está disponible en este momento o tiene restricción regional. Prueba recargar o elige otro canal en vivo.'
             );
             cleanupHls();
+            onFatalError?.();
           });
         } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
           video.src = proxiedSrc;

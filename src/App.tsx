@@ -636,21 +636,8 @@ export default function App() {
     };
   }, [profilesStore.activeProfileId]);
 
-  // Record every opened detail sheet into permanent History (+ real-time Cloud Sync)
-  useEffect(() => {
-    if (!selectedDetailItem?.imdbId) return;
-    recentlyDeletedHistoryIdsRef.current.delete(selectedDetailItem.imdbId);
-    const next = recordWatchHistoryItem(profilesStore.activeProfileId, selectedDetailItem);
-    setWatchHistory(next);
-    const uid = cloudUserRef.current?.uid;
-    if (uid && cloudUserRef.current?.emailVerified && next[0]) {
-      void upsertWatchHistoryCloud(uid, next[0])
-        .then(() => setLastCloudSyncAt(new Date().toISOString()))
-        .catch(() => {});
-    }
-  }, [selectedDetailItem, profilesStore.activeProfileId]);
-
-  // Record every played movie/series into permanent History (+ real-time Cloud Sync)
+  // Record only played movies/series into permanent History (+ real-time Cloud Sync)
+  // Opening a detail card for browsing/reading no longer pollutes History.
   useEffect(() => {
     if (!activePlayerItem?.item?.imdbId) return;
     recentlyDeletedHistoryIdsRef.current.delete(activePlayerItem.item.imdbId);
@@ -664,7 +651,11 @@ export default function App() {
     const uid = cloudUserRef.current?.uid;
     if (uid && cloudUserRef.current?.emailVerified && next[0]) {
       void upsertWatchHistoryCloud(uid, next[0])
-        .then(() => setLastCloudSyncAt(new Date().toISOString()))
+        .then(() => {
+          if (!activePlayerOpenRef.current) {
+            setLastCloudSyncAt(new Date().toISOString());
+          }
+        })
         .catch(() => {});
     }
   }, [activePlayerItem, profilesStore.activeProfileId]);
@@ -1447,15 +1438,16 @@ export default function App() {
     };
   }, []);
 
-  // Dynamically populate & periodically refresh the Home Hero Carousel with live trending movies, new releases & series
+  // Dynamically populate & periodically refresh the Home Hero Carousel with quality trending movies, new releases & series
   useEffect(() => {
     let active = true;
     const loadLiveHero = async () => {
       try {
-        const [trendMoviesRes, newMoviesRes, trendSeriesRes] = await Promise.all([
-          fetch(`/api/catalog/feed?category=social_trending_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=8`),
-          fetch(`/api/catalog/feed?category=new_releases_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=6`),
-          fetch(`/api/catalog/feed?category=social_trending_series&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=6`)
+        const [trendMoviesRes, newMoviesRes, trendSeriesRes, topMoviesRes] = await Promise.all([
+          fetch(`/api/catalog/feed?category=social_trending_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=14`),
+          fetch(`/api/catalog/feed?category=new_releases_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=14`),
+          fetch(`/api/catalog/feed?category=social_trending_series&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=12`),
+          fetch(`/api/catalog/feed?category=popular_movies&platform=${encodeURIComponent(selectedServiceFilter)}&offset=0&limit=10`)
         ]);
         if (!active) return;
 
@@ -1465,19 +1457,65 @@ export default function App() {
           return Array.isArray(data.items) ? data.items : [];
         };
 
-        const [tm, nm, ts] = await Promise.all([
+        const [tm, nm, ts, pm] = await Promise.all([
           parseItems(trendMoviesRes),
           parseItems(newMoviesRes),
-          parseItems(trendSeriesRes)
+          parseItems(trendSeriesRes),
+          parseItems(topMoviesRes)
         ]);
         if (!active) return;
 
-        // Interleave trending movies, new releases, and trending series for a fresh varied hero banner
+        const currentYear = new Date().getFullYear();
+        const parseYear = (item: MediaItem): number => {
+          const match = String(item.year || '').match(/\d{4}/);
+          return match ? parseInt(match[0], 10) : 0;
+        };
+        const parseRating = (item: MediaItem): number => {
+          const val = parseFloat(String(item.imdbRating || ''));
+          return Number.isFinite(val) ? val : NaN;
+        };
+
+        // Strict Hero Banner Quality Gate:
+        // - Must have artwork
+        // - Recent releases (last 4 years): IMDb >= 6.8 (or unrated brand-new 2025/2026 release)
+        // - Older titles (> 4 years): ONLY acclaimed classics with IMDb >= 7.8 (never old low-rated uploads)
+        const isHeroWorthy = (item: MediaItem): boolean => {
+          if (!item || !item.imdbId || (!item.backdropUrl && !item.posterUrl)) return false;
+          const y = parseYear(item);
+          const r = parseRating(item);
+          if (y >= currentYear - 4) {
+            if (Number.isFinite(r)) return r >= 6.8;
+            return y >= currentYear - 1;
+          }
+          return Number.isFinite(r) && r >= 7.8;
+        };
+
+        const scoreHeroItem = (item: MediaItem): number => {
+          const y = parseYear(item);
+          const r = parseRating(item);
+          let score = Number.isFinite(r) ? r * 10 : 72;
+          if (y >= currentYear) score += 18;
+          else if (y >= currentYear - 1) score += 12;
+          else if (y >= currentYear - 3) score += 5;
+          if (item.backdropUrl) score += 4;
+          return score;
+        };
+
+        const filterAndRank = (list: MediaItem[]): MediaItem[] =>
+          list.filter(isHeroWorthy).sort((a, b) => scoreHeroItem(b) - scoreHeroItem(a));
+
+        const cleanTm = filterAndRank(tm);
+        const cleanTs = filterAndRank(ts);
+        const cleanNm = filterAndRank(nm);
+        const cleanPm = filterAndRank(pm);
+
+        // Interleave top trending movies, series, and verified new releases for a premium hero banner
         const combined: MediaItem[] = [];
         const seen = new Set<string>();
-        const maxLen = Math.max(tm.length, nm.length, ts.length);
+        const buckets = [cleanTm, cleanTs, cleanNm, cleanPm];
+        const maxLen = Math.max(...buckets.map(b => b.length), 0);
         for (let i = 0; i < maxLen && combined.length < 14; i++) {
-          for (const bucket of [tm, ts, nm]) {
+          for (const bucket of buckets) {
             const candidate = bucket[i];
             if (candidate && candidate.imdbId && !seen.has(candidate.imdbId)) {
               seen.add(candidate.imdbId);
@@ -4219,7 +4257,7 @@ export default function App() {
         )}
 
         {/* TAB 2B: DEPORTES EN VIVO, MARCADORES Y FUENTES PROPIAS */}
-        {activeTab === 'sports' && <SportsHubView />}
+        {activeTab === 'sports' && <SportsHubView isTvMode={isTvMode} />}
 
         {/* TAB 3: CUSTOM LISTS, CONTINUAR VIENDO & CALENDARIO */}
         {activeTab === 'lists' && (

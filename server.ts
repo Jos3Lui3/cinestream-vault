@@ -6438,6 +6438,18 @@ Reglas:
   // 6e. SSRF-Hardened HLS (.m3u8 & Media Segment) Proxy — Solves CORS for Native Direct Video
   app.get('/api/sports/hls', async (req: Request, res: Response) => {
     const targetUrl = ((req.query.url as string) || '').trim();
+    const rawRef = ((req.query.ref as string) || '').trim();
+    let safeRef: string | undefined;
+    if (rawRef) {
+      try {
+        const parsedRef = new URL(rawRef);
+        if (parsedRef.protocol === 'http:' || parsedRef.protocol === 'https:') {
+          safeRef = parsedRef.toString();
+        }
+      } catch {
+        safeRef = undefined;
+      }
+    }
     if (!targetUrl) {
       res.status(400).send('Falta el parámetro url');
       return;
@@ -6445,7 +6457,8 @@ Reglas:
 
     const fetched = await safeFetchPublicUrl(targetUrl, {
       timeoutMs: 8500,
-      accept: 'application/vnd.apple.mpegurl, application/x-mpegurl, video/mp2t, */*'
+      accept: 'application/vnd.apple.mpegurl, application/x-mpegurl, video/mp2t, */*',
+      referer: safeRef
     });
     if (!fetched) {
       res.status(403).send('URL de transmisión no permitida o inaccesible.');
@@ -6461,29 +6474,32 @@ Reglas:
     }
 
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    const isPlaylist =
+    const looksLikePlaylist =
       contentType.includes('mpegurl') ||
       finalUrl.toLowerCase().includes('.m3u8') ||
-      targetUrl.toLowerCase().includes('.m3u8');
+      targetUrl.toLowerCase().includes('.m3u8') ||
+      finalUrl.toLowerCase().includes('/playlist/');
+
+    // Read response body (up to 16MB for video segments, 2MB for playlists) and inspect magic bytes
+    // so playlists served without .m3u8 extension (e.g. /playlist/54227/...) are ALWAYS rewritten cleanly
+    const buf = await readBufferWithLimit(response, looksLikePlaylist ? 2 * 1024 * 1024 : 16 * 1024 * 1024);
+    if (!buf) {
+      res.status(413).send('Respuesta de transmisión excede el límite permitido.');
+      return;
+    }
+
+    const headText = buf.subarray(0, Math.min(buf.byteLength, 32)).toString('utf-8').trimStart();
+    const isPlaylist = headText.startsWith('#EXTM3U');
 
     if (isPlaylist) {
-      const buf = await readBufferWithLimit(response, 2 * 1024 * 1024);
-      if (!buf) {
-        res.status(413).send('Lista de reproducción demasiado grande.');
-        return;
-      }
       const text = buf.toString('utf-8');
-      if (!text.trimStart().startsWith('#EXTM3U')) {
-        res.status(502).send('El enlace no devolvió un flujo HLS válido.');
-        return;
-      }
-
-      const toProxyUrl = (rawRef: string): string => {
+      const refSuffix = safeRef ? `&ref=${encodeURIComponent(safeRef)}` : '';
+      const toProxyUrl = (rawRefPath: string): string => {
         try {
-          const resolved = new URL(rawRef.trim(), finalUrl).toString();
-          return `/api/sports/hls?url=${encodeURIComponent(resolved)}`;
+          const resolved = new URL(rawRefPath.trim(), finalUrl).toString();
+          return `/api/sports/hls?url=${encodeURIComponent(resolved)}${refSuffix}`;
         } catch {
-          return rawRef;
+          return rawRefPath;
         }
       };
 
@@ -6507,26 +6523,113 @@ Reglas:
       return;
     }
 
-    // Binary media segment (.ts, .m4s, .mp4, .aac, .key, .vtt)
-    const buf = await readBufferWithLimit(response, 16 * 1024 * 1024);
-    if (!buf) {
-      res.status(413).send('Segmento de video excede el límite permitido.');
+    if (looksLikePlaylist) {
+      res.status(502).send('El enlace no devolvió un flujo HLS válido.');
       return;
     }
 
-    const safeContentType =
-      contentType.startsWith('video/') ||
-      contentType.startsWith('audio/') ||
-      contentType.includes('octet-stream') ||
-      contentType.includes('vtt') ||
-      contentType.includes('mp2t')
+    let outBuf = buf;
+
+    // Unwrap PNG-encapsulated MPEG-TS segments (used by some live sports CDNs like TikTok CDN)
+    // so every browser (Chrome, Safari iOS, Android, Fire TV) receives pure standard video/mp2t!
+    if (
+      outBuf.byteLength > 32 &&
+      outBuf[0] === 0x89 &&
+      outBuf[1] === 0x50 &&
+      outBuf[2] === 0x4e &&
+      outBuf[3] === 0x47
+    ) {
+      try {
+        let off = 8;
+        let width = 0;
+        let height = 0;
+        let bpp = 3;
+        const idatChunks: Buffer[] = [];
+        while (off + 8 <= outBuf.byteLength) {
+          const len = outBuf.readUInt32BE(off);
+          const chunkType = outBuf.toString('ascii', off + 4, off + 8);
+          if (off + 12 + len > outBuf.byteLength) break;
+          if (chunkType === 'IHDR' && len >= 13) {
+            width = outBuf.readUInt32BE(off + 8);
+            height = outBuf.readUInt32BE(off + 12);
+            bpp = outBuf[off + 17] === 6 ? 4 : 3;
+          } else if (chunkType === 'IDAT') {
+            idatChunks.push(outBuf.subarray(off + 8, off + 8 + len));
+          } else if (chunkType === 'IEND') {
+            break;
+          }
+          off += 12 + len;
+        }
+        if (width > 0 && height > 0 && idatChunks.length > 0) {
+          const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+          const stride = width * bpp;
+          const pixels = Buffer.allocUnsafe(width * height * bpp);
+          const prev = Buffer.alloc(stride);
+          for (let y = 0; y < height; y++) {
+            const rOff = y * (stride + 1);
+            if (rOff + 1 + stride > raw.byteLength) break;
+            const filter = raw[rOff];
+            const rs = rOff + 1;
+            const oOff = y * stride;
+            for (let x = 0; x < stride; x++) {
+              const a = x >= bpp ? pixels[oOff + x - bpp] : 0;
+              const b = prev[x];
+              const c = x >= bpp ? prev[x - bpp] : 0;
+              const rByte = raw[rs + x];
+              if (filter === 0) pixels[oOff + x] = rByte;
+              else if (filter === 1) pixels[oOff + x] = (rByte + a) & 255;
+              else if (filter === 2) pixels[oOff + x] = (rByte + b) & 255;
+              else if (filter === 3) pixels[oOff + x] = (rByte + ((a + b) >> 1)) & 255;
+              else if (filter === 4) {
+                const p = a + b - c;
+                const pa = Math.abs(p - a);
+                const pb = Math.abs(p - b);
+                const pc = Math.abs(p - c);
+                pixels[oOff + x] = (rByte + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+              }
+            }
+            pixels.copy(prev, 0, oOff, oOff + stride);
+          }
+          const tsChunks: Buffer[] = [];
+          let gOff = 22;
+          while (gOff + 5 <= pixels.byteLength) {
+            const bf = pixels[gOff] & 1;
+            const bt = (pixels[gOff] >> 1) & 3;
+            if (bt !== 0) break;
+            const bl = pixels[gOff + 1] | (pixels[gOff + 2] << 8);
+            const nl = pixels[gOff + 3] | (pixels[gOff + 4] << 8);
+            if ((bl ^ nl) !== 0xffff || gOff + 5 + bl > pixels.byteLength) break;
+            tsChunks.push(pixels.subarray(gOff + 5, gOff + 5 + bl));
+            gOff += 5 + bl;
+            if (bf) break;
+          }
+          if (tsChunks.length > 0) {
+            const unwrapped = Buffer.concat(tsChunks);
+            if (unwrapped.byteLength >= 188 && unwrapped[0] === 0x47) {
+              outBuf = unwrapped;
+            }
+          }
+        }
+      } catch {
+        // Keep original buffer if not a PNG-wrapped TS segment
+      }
+    }
+
+    const isMpegTs = outBuf.byteLength >= 188 && outBuf[0] === 0x47;
+    const safeContentType = isMpegTs
+      ? 'video/mp2t'
+      : contentType.startsWith('video/') ||
+          contentType.startsWith('audio/') ||
+          contentType.includes('octet-stream') ||
+          contentType.includes('vtt') ||
+          contentType.includes('mp2t')
         ? contentType
         : 'application/octet-stream';
 
     res.setHeader('Content-Type', safeContentType);
     res.setHeader('Cache-Control', 'public, max-age=30');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(buf);
+    res.send(outBuf);
   });
 
   // 6f. SSRF-Hardened Anti-Block Internal Sports Web Viewer (Bypasses X-Frame-Options: SAMEORIGIN)
@@ -6562,6 +6665,24 @@ Reglas:
     }
 
     const { response, finalUrl } = fetched;
+    const upstreamContentType = (response.headers.get('content-type') || '').toLowerCase();
+
+    // Non-HTML assets (direct video/image/playlist links) can redirect straight to finalUrl
+    if (
+      upstreamContentType &&
+      !upstreamContentType.includes('text/html') &&
+      !upstreamContentType.includes('application/xhtml')
+    ) {
+      try {
+        response.body?.cancel?.().catch(() => {});
+      } catch {
+        // Ignore body cancel errors
+      }
+      res.setHeader('Referrer-Policy', 'origin');
+      res.redirect(302, finalUrl);
+      return;
+    }
+
     const buf = await readBufferWithLimit(response, 3 * 1024 * 1024);
     if (!buf) {
       res.status(413).send('Respuesta demasiado grande.');
@@ -6573,25 +6694,70 @@ Reglas:
     const finalOrigin = finalParsed.origin;
     const safeOriginJson = JSON.stringify(finalOrigin);
     const safeFinalUrlJson = JSON.stringify(finalUrl);
+    const safeSearchJson = JSON.stringify(finalParsed.search || '');
+    const safeHostnameJson = JSON.stringify(finalParsed.hostname || '');
+    const isMatchPage =
+      finalParsed.searchParams.has('id') ||
+      finalParsed.searchParams.has('m') ||
+      /\/(latin|us|soccer|watch|match|live|stream|embed)\b/i.test(finalParsed.pathname);
 
-    // Strip meta CSP frame-ancestors / X-Frame-Options tags and known popup ad networks
+    // Strip meta CSP frame-ancestors / X-Frame-Options tags and ALL ad / fake-VPN / tracker script blocks
+    // (inspecting both tag attributes AND inline script bodies like al5sm.com / llvpn.com / dataset.zone)
+    const AD_SCRIPT_BLOCK_RE =
+      /(popads|adsterra|propeller|histats|acscdn|exoclick|juicyads|doubleclick|onclick|popunder|monetag|alwingulla|deltalcherup|al5sm\.com|llvpn\.com|tag\.min\.js|dataset\.zone|staty\.online|googletagmanager\.com|gtag\(|vpn\s*protect)/i;
+
     html = html
       .replace(/<meta[^>]+http-equiv\s*=\s*["']?(content-security-policy|x-frame-options)["']?[^>]*>/gi, '')
-      .replace(
-        /<script[^>]*(popads|adsterra|propeller|histats|acscdn|exoclick|juicyads|doubleclick|onclick|popunder|monetag|alwingulla)[^>]*>[\s\S]*?<\/script>/gi,
-        ''
-      );
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, scriptBlock =>
+        AD_SCRIPT_BLOCK_RE.test(scriptBlock) ? '' : scriptBlock
+      )
+      .replace(/<noscript\b[^>]*>[\s\S]*?(histats|sstatic1|staty)[\s\S]*?<\/noscript>/gi, '');
 
-    // Inject base URL + anti-popup + stay-inside-viewer navigation shim
+    // Preserve upstream query parameters (e.g., ?p=latin&d=goaltato.space&id=2770), upstream hostname,
+    // and absolute /frame.html URLs inside proxied match player scripts so matches load natively without ads
+    html = html
+      .replace(/(?<![.\w$])(?:window\.)?location\.search\b(?!\s*=)/g, safeSearchJson)
+      .replace(/(?<![.\w$])(?:window\.)?location\.hostname\b(?!\s*=)/g, safeHostnameJson)
+      .replace(/src=(["'])\/frame\.html\?/gi, `src=$1${finalOrigin}/frame.html?`);
+
+    // Inject base URL + anti-popup + dynamic ad-script blocker + stay-inside-viewer navigation shim
     const viewerShim = `
       <base href="${finalOrigin}/" />
       <script>
         (function() {
           var UPSTREAM_ORIGIN = ${safeOriginJson};
           var UPSTREAM_URL = ${safeFinalUrlJson};
+          var IS_MATCH_PAGE = ${isMatchPage ? 'true' : 'false'};
+          var AD_BLOCK_RE = /(popads|adsterra|propeller|doubleclick|bet365|1xbet|casino|onclick|exoclick|monetag|deltalcherup|al5sm\\.com|llvpn\\.com|tag\\.min\\.js|histats|staty\\.online|vpnprotect)/i;
+
+          // Block dynamically injected ad / fake-VPN scripts (e.g., al5sm.com / llvpn.com)
           try {
-            window.parent.postMessage({ type: 'cinestream:sports-viewer-nav', url: UPSTREAM_URL }, window.location.origin);
+            var origAppend = Node.prototype.appendChild;
+            Node.prototype.appendChild = function(child) {
+              try {
+                if (child && child.tagName === 'SCRIPT') {
+                  var sSrc = String(child.src || (child.getAttribute && child.getAttribute('src')) || '');
+                  var sZone = child.dataset && child.dataset.zone ? String(child.dataset.zone) : '';
+                  if ((sSrc && AD_BLOCK_RE.test(sSrc)) || sZone) {
+                    return child;
+                  }
+                }
+              } catch (e) {}
+              return origAppend.call(this, child);
+            };
           } catch (e) {}
+
+          function notifyParent(url, title, isMatch) {
+            try {
+              window.parent.postMessage({
+                type: 'cinestream:sports-viewer-nav',
+                url: url,
+                title: title || '',
+                isMatch: Boolean(isMatch)
+              }, window.location.origin);
+            } catch (e) {}
+          }
+          notifyParent(UPSTREAM_URL, IS_MATCH_PAGE ? 'Partido en Vivo' : '', IS_MATCH_PAGE);
           try {
             Object.defineProperty(window, 'frameElement', {
               get: function() { return null; },
@@ -6601,8 +6767,10 @@ Reglas:
           window.open = function(u) {
             try {
               if (typeof u === 'string' && /^https?:\\/\\//i.test(u)) {
-                var low = u.toLowerCase();
-                if (!/(popads|adsterra|propeller|doubleclick|bet365|1xbet|casino|onclick|exoclick|monetag)/.test(low)) {
+                if (!AD_BLOCK_RE.test(u)) {
+                  var targetOrigin = '';
+                  try { targetOrigin = new URL(u).origin; } catch (e) {}
+                  notifyParent(u, '', targetOrigin !== UPSTREAM_ORIGIN);
                   window.location.href = window.location.origin + '/api/sports/viewer?url=' + encodeURIComponent(u);
                 }
               }
@@ -6620,12 +6788,14 @@ Reglas:
                 try {
                   var resolved = new URL(rawHref, UPSTREAM_URL).toString();
                   if (/^https?:\\/\\//i.test(resolved)) {
-                    var low = resolved.toLowerCase();
-                    if (/(popads|adsterra|propeller|doubleclick|exoclick|monetag|onclick)/.test(low)) {
+                    if (AD_BLOCK_RE.test(resolved)) {
                       e.preventDefault();
                       e.stopPropagation();
                       return false;
                     }
+                    var resolvedOrigin = new URL(resolved).origin;
+                    var linkText = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 90);
+                    notifyParent(resolved, linkText, resolvedOrigin !== UPSTREAM_ORIGIN);
                     e.preventDefault();
                     e.stopPropagation();
                     window.location.href = window.location.origin + '/api/sports/viewer?url=' + encodeURIComponent(resolved);
@@ -6647,9 +6817,505 @@ Reglas:
     }
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Referrer-Policy', 'origin');
     res.send(html);
+  });
+
+  // 6C. Native Live Sports Agenda API (Fútbol Latino/Europa + USA NBA/NFL/NHL/MLB/UFC)
+  // Enables 100% native Fire TV D-pad & mobile card navigation with instant HD signal switching
+  interface LiveAgendaStream {
+    label: string;
+    language: string;
+    hd: boolean;
+    embedUrl: string;
+    providerHost: string;
+    originType?: string;
+  }
+
+  interface LiveAgendaMatch {
+    id: string;
+    title: string;
+    league: string;
+    sportGroup: 'futbol' | 'basketball' | 'usa' | 'combat' | 'other';
+    sportName: string;
+    live: boolean;
+    startsAt: string;
+    timestamp: number;
+    home?: { name: string; badge?: string };
+    away?: { name: string; badge?: string };
+    flag?: string;
+    streams: LiveAgendaStream[];
+  }
+
+  interface LiveAgendaCacheEntry {
+    expiresAt: number;
+    fetchedAt: string;
+    matches: LiveAgendaMatch[];
+  }
+
+  let liveAgendaCache: LiveAgendaCacheEntry | null = null;
+  let liveAgendaCryptoKey: CryptoKey | null = null;
+  const LIVE_AGENDA_PLAIN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const LIVE_AGENDA_MIXED = 'MiljRIn9PX1o63wGBYTtFsKmEkSur-pC_U02cvzAdy5e8ZqLDgJ4OhVN7QbHxfWa';
+  const LIVE_AGENDA_KEY_B64 = 'vqW3n/yB1R+GwSPc4kJs2dCkV7kRmXaNy3lQ/3XkHJI=';
+
+  async function decodeStrmApiPayload(rawText: string): Promise<{ matches?: unknown[] }> {
+    const trimmed = rawText.trim();
+    if (!trimmed.startsWith('k1')) {
+      return JSON.parse(trimmed) as { matches?: unknown[] };
+    }
+    const mapped = Array.from(trimmed.slice(2))
+      .reverse()
+      .map(ch => {
+        const idx = LIVE_AGENDA_MIXED.indexOf(ch);
+        if (idx === -1) throw new Error('Invalid encoded sports agenda payload');
+        return LIVE_AGENDA_PLAIN[idx];
+      })
+      .join('')
+      .replace(/-/g, '+')
+      .replace(/_/g, '/');
+    const padded = mapped.padEnd(Math.ceil(mapped.length / 4) * 4, '=');
+    const bytes = Buffer.from(padded, 'base64');
+    if (!liveAgendaCryptoKey) {
+      liveAgendaCryptoKey = await crypto.subtle.importKey(
+        'raw',
+        Buffer.from(LIVE_AGENDA_KEY_B64, 'base64'),
+        'AES-GCM',
+        false,
+        ['decrypt']
+      );
+    }
+    const decrypted = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: bytes.subarray(0, 12) },
+      liveAgendaCryptoKey,
+      bytes.subarray(12)
+    );
+    return JSON.parse(new TextDecoder().decode(decrypted)) as { matches?: unknown[] };
+  }
+
+  function classifyLiveSportGroup(
+    sportRaw: string,
+    sportNameRaw: string,
+    leagueRaw: string
+  ): 'futbol' | 'basketball' | 'usa' | 'combat' | 'other' {
+    const hay = `${sportRaw} ${sportNameRaw} ${leagueRaw}`.toLowerCase();
+    if (/(futbol|fútbol|football|soccer|champions|laliga|premier|liga|libertadores|copa|serie a|bundesliga|uefa|fifa)/i.test(hay)) {
+      if (!/(american football|\bnfl\b|ncaa football)/i.test(hay)) return 'futbol';
+    }
+    if (/(basketball|baloncesto|\bnba\b|\bwnba\b|euroleague|ncaa.*basket)/i.test(hay)) {
+      return 'basketball';
+    }
+    if (/(ufc|mma|box|boxing|fight|combate|wwe|wrestling)/i.test(hay)) {
+      return 'combat';
+    }
+    if (/(nfl|nhl|mlb|hockey|baseball|american|motor|f1|formula|tennis|golf|rugby)/i.test(hay)) {
+      return 'usa';
+    }
+    return 'other';
+  }
+
+  function streamReliabilityScore(embedUrl: string): number {
+    const lower = embedUrl.toLowerCase();
+    if (lower.includes('tvf90.com')) return 4;
+    if (lower.includes('streameast.html') || lower.includes('streame.html') || lower.includes('streamlat.html')) return 3;
+    if (lower.includes('redirectus.net/channels') || lower.includes('golygoals.com')) return 2;
+    if (lower.includes('pelotalibre')) return -1;
+    return 0;
+  }
+
+  app.get('/api/sports/live-agenda', async (req: Request, res: Response) => {
+    const isIos = String(req.query.ios || '') === '1';
+    const forceRefresh = String(req.query.refresh || '') === '1';
+
+    try {
+      const now = Date.now();
+      if (!forceRefresh && liveAgendaCache && liveAgendaCache.expiresAt > now) {
+        const filtered = isIos
+          ? liveAgendaCache.matches
+              .map(m => ({
+                ...m,
+                streams: m.streams.filter(s => s.originType !== 'android')
+              }))
+              .filter(m => m.streams.length > 0)
+          : liveAgendaCache.matches;
+        res.json({
+          fetchedAt: liveAgendaCache.fetchedAt,
+          count: filtered.length,
+          matches: filtered
+        });
+        return;
+      }
+
+      const d = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const ts = `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}`;
+
+      const sources = [
+        { key: 'latin', url: `https://cdn.strm-api.org/api/v1/latin/matches?t=${ts}` },
+        { key: 'usa', url: `https://cdn.strm-api.org/api/v1/gsc/matches?t=${ts}` }
+      ];
+
+      const settled = await Promise.allSettled(
+        sources.map(async src => {
+          const r = await fetch(src.url, {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Linux; Android 13; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+            },
+            signal: AbortSignal.timeout(7000)
+          });
+          if (!r.ok) return { key: src.key, matches: [] as unknown[] };
+          const text = await r.text();
+          const parsed = await decodeStrmApiPayload(text);
+          return { key: src.key, matches: Array.isArray(parsed.matches) ? parsed.matches : [] };
+        })
+      );
+
+      const dedup = new Map<string, LiveAgendaMatch>();
+
+      for (const item of settled) {
+        if (item.status !== 'fulfilled') continue;
+        const { key: sourceKey, matches: rawList } = item.value;
+        for (const rawEntry of rawList) {
+          const raw = rawEntry as Record<string, unknown>;
+          if (raw.finished === true) continue;
+          const title = String(raw.title || '').trim();
+          if (!title) continue;
+
+          const rawStreams = Array.isArray(raw.streams) ? raw.streams : [];
+          const normalizedStreams: LiveAgendaStream[] = [];
+          const seenUrls = new Set<string>();
+
+          for (const rs of rawStreams) {
+            const sObj = rs as Record<string, unknown>;
+            const embedUrl = String(sObj.embed_url || '').trim();
+            if (!/^https?:\/\//i.test(embedUrl) || seenUrls.has(embedUrl)) continue;
+            seenUrls.add(embedUrl);
+            let providerHost = '';
+            try {
+              providerHost = new URL(embedUrl).hostname.replace(/^www\./, '');
+            } catch {
+              providerHost = '';
+            }
+            const language = String(sObj.language || (sourceKey === 'latin' ? 'Español' : 'Inglés')).trim();
+            const originType = String(sObj.origin || sObj.source || '').toLowerCase();
+            normalizedStreams.push({
+              label: language || 'Señal',
+              language: language || 'Señal',
+              hd: Boolean(sObj.hd),
+              embedUrl,
+              providerHost,
+              originType
+            });
+          }
+
+          if (normalizedStreams.length === 0) continue;
+
+          // Sort streams so direct reliable HD embeds appear first, then assign clean labels
+          normalizedStreams.sort((a, b) => {
+            const scoreDiff = streamReliabilityScore(b.embedUrl) - streamReliabilityScore(a.embedUrl);
+            if (scoreDiff !== 0) return scoreDiff;
+            return Number(b.hd) - Number(a.hd);
+          });
+
+          const langCount: Record<string, number> = {};
+          const labeledStreams = normalizedStreams.map((s, idx) => {
+            const base = s.language || `Señal ${idx + 1}`;
+            langCount[base] = (langCount[base] || 0) + 1;
+            return {
+              ...s,
+              label: langCount[base] > 1 ? `${base} #${langCount[base]}` : base
+            };
+          });
+
+          const sportRaw = String(raw.sport || '');
+          const sportName = String(raw.sport_name || (sourceKey === 'latin' ? 'Fútbol' : 'Deportes')).trim();
+          const league = String(raw.league || sportName || '').trim();
+          const sportGroup = classifyLiveSportGroup(sportRaw, sportName, league);
+          const startsAt = String(raw.starts_at || '');
+          const timestamp = Number(raw.timestamp) || (startsAt ? Date.parse(startsAt) : 0) || 0;
+          const homeObj = raw.home as Record<string, unknown> | undefined;
+          const awayObj = raw.away as Record<string, unknown> | undefined;
+
+          const matchId = `${sourceKey}-${String(raw.id || title.toLowerCase().replace(/[^a-z0-9]+/g, '-'))}`;
+          const normalized: LiveAgendaMatch = {
+            id: matchId,
+            title,
+            league,
+            sportGroup,
+            sportName,
+            live: Boolean(raw.live),
+            startsAt,
+            timestamp,
+            home: homeObj?.name
+              ? { name: String(homeObj.name), badge: homeObj.badge ? String(homeObj.badge) : undefined }
+              : undefined,
+            away: awayObj?.name
+              ? { name: String(awayObj.name), badge: awayObj.badge ? String(awayObj.badge) : undefined }
+              : undefined,
+            flag: raw.flag ? String(raw.flag) : undefined,
+            streams: labeledStreams
+          };
+
+          if (!dedup.has(matchId)) {
+            dedup.set(matchId, normalized);
+          }
+        }
+      }
+
+      const matches = Array.from(dedup.values()).sort((a, b) => {
+        if (a.live !== b.live) return a.live ? -1 : 1;
+        if (a.sportGroup === 'futbol' && b.sportGroup !== 'futbol') return -1;
+        if (b.sportGroup === 'futbol' && a.sportGroup !== 'futbol') return 1;
+        return a.timestamp - b.timestamp;
+      });
+
+      const fetchedAt = new Date().toISOString();
+      liveAgendaCache = {
+        expiresAt: now + 60_000,
+        fetchedAt,
+        matches
+      };
+
+      const filtered = isIos
+        ? matches
+            .map(m => ({
+              ...m,
+              streams: m.streams.filter(s => s.originType !== 'android')
+            }))
+            .filter(m => m.streams.length > 0)
+        : matches;
+
+      res.json({
+        fetchedAt,
+        count: filtered.length,
+        matches: filtered
+      });
+    } catch (error) {
+      console.error('Error building /api/sports/live-agenda:', error);
+      res.status(200).json({
+        fetchedAt: new Date().toISOString(),
+        count: 0,
+        matches: []
+      });
+    }
+  });
+
+  // 6D. Direct Native HLS Resolver for Sports Match Streams
+  // Follows up to 2 embed hops (e.g. tvf90.com/canal.php -> 5.php) to extract direct .m3u8 playlists
+  // so matches play natively in LiveHlsPlayer (zero ads, zero sandbox/pelotalibre blocks, works in Web/Preview/iOS/Fire TV)
+  app.get('/api/sports/resolve-stream', async (req: Request, res: Response) => {
+    const rawUrl = ((req.query.url as string) || '').trim();
+    const isHttpUrl = (val: string): boolean => {
+      try {
+        const u = new URL(val);
+        return u.protocol === 'http:' || u.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    };
+
+    if (!rawUrl || !isHttpUrl(rawUrl)) {
+      res.status(400).json({ error: 'URL inválida.' });
+      return;
+    }
+
+    const extractM3u8FromHtml = (html: string): string | null => {
+      const patterns = [
+        /"src"\s*:\s*"(https?:\/\/[^"\\]+\.m3u8[^"\\]*)"/i,
+        /['"]?(?:source|file|src|url)['"]?\s*[:=]\s*['"](https?:\/\/[^'"\\]+\.m3u8[^'"\\]*)['"]/i,
+        /(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/i
+      ];
+      for (const re of patterns) {
+        const m = html.match(re);
+        if (m?.[1]) {
+          const candidate = m[1].replace(/\\\//g, '/').trim();
+          if (isHttpUrl(candidate)) return candidate;
+        }
+      }
+      return null;
+    };
+
+    try {
+      let currentUrl = rawUrl;
+      let referer = new URL(rawUrl).origin + '/';
+
+      const verifyPlayableHls = async (
+        candidateUrl: string,
+        candidateReferer: string
+      ): Promise<boolean> => {
+        try {
+          const probe = await safeFetchPublicUrl(candidateUrl, {
+            timeoutMs: 4500,
+            accept: 'application/vnd.apple.mpegurl, application/x-mpegurl, */*',
+            referer: candidateReferer
+          });
+          if (!probe || !probe.response.ok) return false;
+          const pBuf = await readBufferWithLimit(probe.response, 256 * 1024);
+          if (!pBuf) return false;
+          return pBuf.toString('utf-8').trimStart().startsWith('#EXTM3U');
+        } catch {
+          return false;
+        }
+      };
+
+      // Fast-path: Kora-Plus wrappers (streameast.html?id=, streame.html?key=, streamlat.html?id=)
+      // Extract CONFIG.token (base64 HLS playlist URL) directly so NHL, NBA, NFL, AEW, UFC & Fútbol
+      // play as 100% native HTML5 HLS video with ZERO ads and ZERO sandbox blocks (even in Web Preview)!
+      const parsedRaw = new URL(rawUrl);
+      const rawPath = parsedRaw.pathname.toLowerCase();
+      let koraFrameCandidates: string[] = [];
+      const koraDomain = parsedRaw.searchParams.get('domain') || 'kora-plus.mov';
+      const preferredEdge = parsedRaw.searchParams.get('edge') || 'a12';
+      const koraEdges = Array.from(new Set([preferredEdge, 'a12', 'a11', 'a13']));
+
+      if (rawPath.includes('streameast.html')) {
+        const id = parsedRaw.searchParams.get('id');
+        if (id) {
+          koraFrameCandidates = koraEdges.map(
+            edge => `https://${edge}.${koraDomain}/framestream.php?id=${encodeURIComponent(id)}`
+          );
+        }
+      } else if (rawPath.includes('streame.html')) {
+        const key = parsedRaw.searchParams.get('key');
+        if (key) {
+          koraFrameCandidates = koraEdges.map(
+            edge => `https://${edge}.${koraDomain}/framecenter.php?ch=${encodeURIComponent(key)}`
+          );
+        }
+      } else if (rawPath.includes('streamlat.html')) {
+        const id =
+          parsedRaw.searchParams.get('id') ||
+          parsedRaw.searchParams.get('key') ||
+          (parsedRaw.searchParams.get('mid')
+            ? `${parsedRaw.searchParams.get('mid')}-${parsedRaw.searchParams.get('n') || '1'}`
+            : '');
+        if (id) {
+          koraFrameCandidates = koraEdges.map(
+            edge => `https://${edge}.${koraDomain}/framelatin.php?ch=${encodeURIComponent(id)}`
+          );
+        }
+      }
+
+      if (koraFrameCandidates.length > 0) {
+        for (const frameUrl of koraFrameCandidates) {
+          try {
+            const koraRes = await fetch(frameUrl, {
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 13; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+                Referer: parsedRaw.origin + '/',
+                'Sec-Fetch-Dest': 'iframe',
+                'Sec-Fetch-Mode': 'navigate',
+                'Sec-Fetch-Site': 'cross-site'
+              },
+              signal: AbortSignal.timeout(5000)
+            });
+            if (!koraRes.ok) continue;
+            const koraHtml = await koraRes.text();
+            const tokMatch = koraHtml.match(/token\s*:\s*["']([A-Za-z0-9+/_=-]{16,})["']/);
+            if (!tokMatch?.[1]) continue;
+            const normalizedB64 = tokMatch[1].replace(/-/g, '+').replace(/_/g, '/');
+            const paddedB64 = normalizedB64.padEnd(Math.ceil(normalizedB64.length / 4) * 4, '=');
+            const decodedPath = Buffer.from(paddedB64, 'base64').toString('utf-8').trim();
+            if (!decodedPath.startsWith('/') && !/^https?:\/\//i.test(decodedPath)) continue;
+            const streamUrl = new URL(decodedPath, frameUrl).toString();
+            const playable = await verifyPlayableHls(streamUrl, frameUrl);
+            if (playable) {
+              res.json({
+                mode: 'hls',
+                hlsUrl: `/api/sports/hls?url=${encodeURIComponent(streamUrl)}&ref=${encodeURIComponent(frameUrl)}`,
+                iframeUrl: rawUrl,
+                referer: frameUrl
+              });
+              return;
+            }
+          } catch {
+            // Try next edge
+          }
+        }
+      }
+
+      for (let hop = 0; hop < 3; hop++) {
+        if (/\.m3u8(\?|$|#)/i.test(currentUrl)) {
+          const playable = await verifyPlayableHls(currentUrl, referer);
+          if (playable) {
+            res.json({
+              mode: 'hls',
+              hlsUrl: `/api/sports/hls?url=${encodeURIComponent(currentUrl)}&ref=${encodeURIComponent(referer)}`,
+              iframeUrl: rawUrl,
+              referer
+            });
+            return;
+          }
+          break;
+        }
+
+        const fetched = await safeFetchPublicUrl(currentUrl, {
+          timeoutMs: 6500,
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          referer
+        });
+        if (!fetched) break;
+
+        const { response, finalUrl } = fetched;
+        const ct = (response.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('mpegurl')) {
+          const playable = await verifyPlayableHls(finalUrl, referer);
+          if (playable) {
+            res.json({
+              mode: 'hls',
+              hlsUrl: `/api/sports/hls?url=${encodeURIComponent(finalUrl)}&ref=${encodeURIComponent(referer)}`,
+              iframeUrl: rawUrl,
+              referer
+            });
+            return;
+          }
+          break;
+        }
+
+        const buf = await readBufferWithLimit(response, 512 * 1024);
+        if (!buf) break;
+        const html = buf.toString('utf-8');
+
+        const foundM3u8 = extractM3u8FromHtml(html);
+        if (foundM3u8) {
+          const hlsRef = new URL(finalUrl).origin + '/';
+          const playable = await verifyPlayableHls(foundM3u8, hlsRef);
+          if (playable) {
+            res.json({
+              mode: 'hls',
+              hlsUrl: `/api/sports/hls?url=${encodeURIComponent(foundM3u8)}&ref=${encodeURIComponent(hlsRef)}`,
+              iframeUrl: rawUrl,
+              referer: hlsRef
+            });
+            return;
+          }
+          // If the extracted .m3u8 requires browser-only cookies/session (e.g. streamec.st 403),
+          // fall back cleanly to the direct embed player!
+          break;
+        }
+
+        // Follow nested player iframe (e.g. tvf90.com/canal.php -> /5.php?stream=...)
+        const iframeMatch = html.match(/<iframe[^>]+src\s*=\s*["']([^"']+)["']/i);
+        if (!iframeMatch?.[1]) break;
+        const nextUrl = new URL(iframeMatch[1], finalUrl).toString();
+        if (!isHttpUrl(nextUrl) || nextUrl === currentUrl) break;
+        referer = finalUrl;
+        currentUrl = nextUrl;
+      }
+
+      // Direct embed URL without stale third-party frame.html wrapper so golygoals.com / kora-plus / streamec load cleanly
+      res.json({
+        mode: 'iframe',
+        iframeUrl: rawUrl
+      });
+    } catch {
+      res.json({
+        mode: 'iframe',
+        iframeUrl: rawUrl
+      });
+    }
   });
 
   // 7. Real Live Featured IMDb User Reviews (Direct IMDb Public GraphQL + JSON-LD Fallback)

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -25,6 +25,7 @@ import {
   X
 } from 'lucide-react';
 import { LiveHlsPlayer } from './LiveHlsPlayer';
+import { LiveSportsAgendaSection } from './LiveSportsAgendaSection';
 
 interface SportsTeam {
   name: string;
@@ -170,7 +171,11 @@ const buildViewerIframeSrc = (url: string, mode: ViewerMode): string => {
   return url;
 };
 
-export const SportsHubView: React.FC = () => {
+interface SportsHubViewProps {
+  isTvMode?: boolean;
+}
+
+export const SportsHubView: React.FC<SportsHubViewProps> = ({ isTvMode = false }) => {
   // Live Native HLS Sports Channels state
   const [liveChannels, setLiveChannels] = useState<LiveSportsChannel[]>([]);
   const [totalLiveChannels, setTotalLiveChannels] = useState<number>(0);
@@ -206,6 +211,7 @@ export const SportsHubView: React.FC = () => {
   const [modalViewerMode, setModalViewerMode] = useState<ViewerMode>('clean_proxy');
   const [modalIframeNonce, setModalIframeNonce] = useState<number>(0);
   const [modalCurrentViewerUrl, setModalCurrentViewerUrl] = useState<string>('');
+  const [modalViewerMatchTitle, setModalViewerMatchTitle] = useState<string>('');
   const [modalActiveChannel, setModalActiveChannel] = useState<LiveSportsChannel | null>(null);
 
   const isAndroidDevice =
@@ -259,6 +265,8 @@ export const SportsHubView: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [inlineCurrentViewerUrl, setInlineCurrentViewerUrl] = useState<string>('');
+  const [inlineViewerMatchTitle, setInlineViewerMatchTitle] = useState<string>('');
+  const inlineViewerRef = useRef<HTMLDivElement | null>(null);
 
   const primarySportsSource = customSources[0] || DEFAULT_USER_SPORTS_SOURCES[0];
   const modalSelectedSource = customSources[modalSourceIndex] || primarySportsSource;
@@ -267,12 +275,19 @@ export const SportsHubView: React.FC = () => {
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== window.location.origin) return;
-      const data = e.data as { type?: string; url?: string } | null;
+      const data = e.data as {
+        type?: string;
+        url?: string;
+        title?: string;
+        isMatch?: boolean;
+      } | null;
       if (data?.type === 'cinestream:sports-viewer-nav' && typeof data.url === 'string') {
         if (selectedEvent) {
           setModalCurrentViewerUrl(data.url);
+          setModalViewerMatchTitle(data.isMatch ? data.title || 'Partido en Vivo' : '');
         } else if (activeViewerSource) {
           setInlineCurrentViewerUrl(data.url);
+          setInlineViewerMatchTitle(data.isMatch ? data.title || 'Partido en Vivo' : '');
         }
       }
     };
@@ -494,6 +509,10 @@ export const SportsHubView: React.FC = () => {
       nonce: Date.now()
     });
     setInlineCurrentViewerUrl(src.url);
+    setInlineViewerMatchTitle('');
+    window.setTimeout(() => {
+      inlineViewerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const handleTryNextLiveChannel = () => {
@@ -677,6 +696,9 @@ export const SportsHubView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* SECTION 0: NATIVE FIRE TV / MOBILE LIVE MATCHES AGENDA (D-PAD READY) */}
+      <LiveSportsAgendaSection isTvMode={isTvMode} />
 
       {/* SECTION 1: LIVE NATIVE HLS SPORTS TV CHANNELS (DIRECT VIDEO INSIDE LA APP) */}
       <div className="bg-[#11141E] border border-slate-800/90 rounded-2xl p-5 flex flex-col gap-4">
@@ -1261,15 +1283,38 @@ export const SportsHubView: React.FC = () => {
 
         {/* Inline Anti-Block Internal Sports Viewer */}
         {activeViewerSource && (
-          <div className="mt-2 rounded-2xl overflow-hidden border border-amber-500/40 bg-black flex flex-col">
+          <div
+            ref={inlineViewerRef}
+            className="mt-2 rounded-2xl overflow-hidden border border-amber-500/40 bg-black flex flex-col"
+          >
             <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-white truncate">
-                  Visor Interno Deportivo: {activeViewerSource.name}
-                </p>
-                <p className="text-[11px] font-mono text-slate-400 truncate">
-                  {inlineCurrentViewerUrl || activeViewerSource.url}
-                </p>
+              <div className="min-w-0 flex items-center gap-2.5">
+                {inlineViewerMatchTitle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineCurrentViewerUrl(activeViewerSource.url);
+                      setInlineViewerMatchTitle('');
+                      setActiveViewerSource(prev =>
+                        prev ? { ...prev, nonce: Date.now() } : null
+                      );
+                    }}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Volver a la Agenda</span>
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">
+                    {inlineViewerMatchTitle
+                      ? `En Vivo: ${inlineViewerMatchTitle}`
+                      : `Visor Interno Deportivo: ${activeViewerSource.name}`}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-400 truncate">
+                    {inlineCurrentViewerUrl || activeViewerSource.url}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
@@ -1295,9 +1340,10 @@ export const SportsHubView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setInlineCurrentViewerUrl(activeViewerSource.url);
+                    setInlineViewerMatchTitle('');
                     setActiveViewerSource(prev => (prev ? { ...prev, nonce: Date.now() } : null));
                   }}
-                  title="Volver al inicio de la fuente"
+                  title="Volver al inicio de la agenda"
                   className="p-1.5 rounded-lg bg-slate-900 text-slate-300 hover:text-amber-300 border border-slate-700"
                 >
                   <Home className="w-4 h-4" />
@@ -1315,7 +1361,10 @@ export const SportsHubView: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveViewerSource(null)}
+                  onClick={() => {
+                    setInlineViewerMatchTitle('');
+                    setActiveViewerSource(null);
+                  }}
                   className="p-1.5 rounded-lg bg-slate-900 text-slate-300 hover:text-white border border-slate-700"
                 >
                   <X className="w-4 h-4" />
@@ -1326,8 +1375,8 @@ export const SportsHubView: React.FC = () => {
               key={`${activeViewerSource.url}-${activeViewerSource.mode}-${activeViewerSource.nonce}`}
               src={buildViewerIframeSrc(activeViewerSource.url, activeViewerSource.mode)}
               title={activeViewerSource.name}
-              referrerPolicy="no-referrer"
-              allow="autoplay; fullscreen; encrypted-media"
+              referrerPolicy="origin"
+              allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
               allowFullScreen
               className="w-full min-h-[540px] h-[68vh] border-0 bg-black"
             />
@@ -1553,19 +1602,34 @@ export const SportsHubView: React.FC = () => {
                       key={`${modalSelectedSource.url}-${modalViewerMode}-${modalIframeNonce}`}
                       src={buildViewerIframeSrc(modalSelectedSource.url, modalViewerMode)}
                       title={`Visor ${modalSelectedSource.name}`}
-                      referrerPolicy="no-referrer"
-                      allow="autoplay; fullscreen; encrypted-media"
+                      referrerPolicy="origin"
+                      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                       allowFullScreen
                       className="w-full min-h-[500px] h-[64vh] border-0 bg-black"
                     />
                     <div className="px-4 py-2.5 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                       <div className="flex flex-wrap items-center gap-2">
+                        {modalViewerMatchTitle && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalCurrentViewerUrl(modalSelectedSource.url);
+                              setModalViewerMatchTitle('');
+                              setModalIframeNonce(n => n + 1);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            <span>Volver a la Agenda</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
                             setModalViewerMode(m =>
                               m === 'clean_proxy' ? 'direct_iframe' : 'clean_proxy'
                             );
+                            setModalViewerMatchTitle('');
                             setModalIframeNonce(n => n + 1);
                           }}
                           className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300 font-semibold"
@@ -1578,6 +1642,7 @@ export const SportsHubView: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setModalCurrentViewerUrl(modalSelectedSource.url);
+                            setModalViewerMatchTitle('');
                             setModalIframeNonce(n => n + 1);
                           }}
                           className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1"

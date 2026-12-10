@@ -203,6 +203,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [isTranslatingSubs, setIsTranslatingSubs] = useState<boolean>(false);
   const [subStatusMsg, setSubStatusMsg] = useState<string | null>(null);
   const [subErrorMsg, setSubErrorMsg] = useState<string | null>(null);
+  const [iosTipDismissed, setIosTipDismissed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' &&
+        window.sessionStorage.getItem('cinestream:ios_adblock_tip_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [copiedIosLink, setCopiedIosLink] = useState<boolean>(false);
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -1513,6 +1522,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   }, []);
 
   const currentAppUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const browserUa = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isIosDevice =
+    typeof navigator !== 'undefined' &&
+    (/iphone|ipad|ipod/i.test(browserUa) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  const isAndroidBrowser = /android/i.test(browserUa);
+  const isBraveBrowser =
+    typeof navigator !== 'undefined' &&
+    (Boolean((navigator as unknown as { brave?: unknown }).brave) || /brave/i.test(browserUa));
   const firefoxAndroidIntentUrl = currentAppUrl.startsWith('https://')
     ? `intent://${currentAppUrl.replace(/^https:\/\//, '')}#Intent;scheme=https;package=org.mozilla.firefox;end`
     : currentAppUrl;
@@ -2179,13 +2197,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Salir</span>
               </button>
-            ) : !(
-              typeof window !== 'undefined' &&
-              Boolean(
-                window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp ||
-                  window.CineStreamNative?.isNativeApp?.()
-              )
-            ) ? (
+            ) : isAndroidBrowser &&
+              !isIosDevice &&
+              !(
+                typeof window !== 'undefined' &&
+                Boolean(
+                  window.__CINESTREAM_NATIVE_ANDROID__?.isNativeApp ||
+                    window.CineStreamNative?.isNativeApp?.()
+                )
+              ) ? (
               <a
                 href={firefoxAndroidIntentUrl}
                 className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
@@ -2197,6 +2217,61 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             ) : null}
           </div>
         </div>
+
+        {/* iPhone / iPad Anti-Ad Browser Guidance (Firefox iOS cannot install adblock extensions) */}
+        {!isTvMode && isIosDevice && !isBraveBrowser && !iosTipDismissed && (
+          <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-200">
+                  ¿Ves anuncios en iPhone o iPad?
+                </p>
+                <p className="text-[11px] text-slate-200/90 leading-relaxed mt-0.5">
+                  Firefox en iOS no permite bloqueadores de anuncios. Para ver sin anuncios, abre
+                  La App en <strong className="text-white">Brave</strong> (Escudos en «Agresivo») o
+                  en <strong className="text-white">Safari</strong> con la extensión gratuita{' '}
+                  <strong className="text-white">uBlock Origin Lite</strong> o{' '}
+                  <strong className="text-white">AdGuard</strong>.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    navigator.clipboard
+                      .writeText(currentAppUrl)
+                      .then(() => {
+                        setCopiedIosLink(true);
+                        window.setTimeout(() => setCopiedIosLink(false), 2400);
+                      })
+                      .catch(() => {});
+                  }
+                }}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition-colors"
+              >
+                {copiedIosLink ? '¡Enlace copiado!' : 'Copiar enlace'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIosTipDismissed(true);
+                  try {
+                    window.sessionStorage.setItem('cinestream:ios_adblock_tip_dismissed', '1');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                aria-label="Cerrar recomendación para iPhone y iPad"
+                className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Web / Android Mobile Quick Skip Intro Banner (TheIntroDB / AniSkip) */}
         {!isTvMode &&
@@ -2775,8 +2850,9 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               </p>
             ) : (
               <p className="text-[11px] text-emerald-300/90 leading-relaxed">
-                Modo Directo activo (100% compatible con El Sitio en Web, Firefox y APK). Para
-                bloquear anuncios en navegador Web, usa Firefox o Brave con bloqueador.
+                {isIosDevice
+                  ? 'Modo Directo activo (100% compatible con El Sitio). En iPhone/iPad, abre La App en Brave (Escudos en Agresivo) o Safari + uBlock Origin Lite / AdGuard, ya que Firefox en iOS no bloquea anuncios.'
+                  : 'Modo Directo activo (100% compatible con El Sitio en Web, Firefox y APK). Para bloquear anuncios en navegador Web, usa Firefox o Brave con bloqueador.'}
               </p>
             )}
 
