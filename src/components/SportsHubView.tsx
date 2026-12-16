@@ -281,13 +281,21 @@ export const SportsHubView: React.FC<SportsHubViewProps> = ({ isTvMode = false }
         title?: string;
         isMatch?: boolean;
       } | null;
-      if (data?.type === 'cinestream:sports-viewer-nav' && typeof data.url === 'string') {
+      if (
+        data?.type === 'cinestream:sports-viewer-nav' &&
+        typeof data.url === 'string' &&
+        /^https?:\/\//i.test(data.url.trim()) &&
+        data.url.length <= 2048
+      ) {
+        const safeUrl = data.url.trim();
+        const safeTitle =
+          typeof data.title === 'string' ? data.title.trim().slice(0, 120) : 'Partido en Vivo';
         if (selectedEvent) {
-          setModalCurrentViewerUrl(data.url);
-          setModalViewerMatchTitle(data.isMatch ? data.title || 'Partido en Vivo' : '');
+          setModalCurrentViewerUrl(safeUrl);
+          setModalViewerMatchTitle(data.isMatch ? safeTitle || 'Partido en Vivo' : '');
         } else if (activeViewerSource) {
-          setInlineCurrentViewerUrl(data.url);
-          setInlineViewerMatchTitle(data.isMatch ? data.title || 'Partido en Vivo' : '');
+          setInlineCurrentViewerUrl(safeUrl);
+          setInlineViewerMatchTitle(data.isMatch ? safeTitle || 'Partido en Vivo' : '');
         }
       }
     };

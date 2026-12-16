@@ -270,12 +270,14 @@ class AppUpdateManager(
             val uri = Uri.parse(url)
             val scheme = uri.scheme?.lowercase() ?: return false
             val host = uri.host?.lowercase() ?: return false
-            scheme == "https" && (
-                host == "github.com" ||
-                    host == "objects.githubusercontent.com" ||
-                    host == "release-assets.githubusercontent.com" ||
-                    host.endsWith(".githubusercontent.com")
-                )
+            val path = uri.path.orEmpty()
+            if (scheme != "https") return false
+            if (host == "github.com") {
+                val repo = BuildConfig.GITHUB_REPO.trim().trim('/')
+                return repo.isNotEmpty() && path.startsWith("/$repo/releases/", ignoreCase = true)
+            }
+            host == "objects.githubusercontent.com" ||
+                host == "release-assets.githubusercontent.com"
         } catch (_: Exception) {
             false
         }

@@ -1050,11 +1050,25 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTvMode, livePlayerStatus, showTvEpisodesDrawer]);
 
-  // Instant 1-tap mirror cycling for Fire TV (always advances to the next server if one shows an ad/QR)
+  // Instant 1-tap mirror cycling for Fire TV (resets Native ExoPlayer session & skips same-backend clones)
   const handleCycleNextMirror = () => {
-    const validMirrors = mirrors.length > 0 ? mirrors.map(m => m.domain) : ['vidsrc.sh', 'vidsrc.icu', 'vidsrc.cc', 'vidsrc.xyz'];
+    const validMirrors =
+      mirrors.length > 0
+        ? mirrors.map(m => m.domain)
+        : ['vidsrc.sh', 'vidsrc2.ru', 'vidsrc.ir', 'vidsrc.cc', 'vidsrc.icu'];
     const idx = validMirrors.indexOf(activeDomain);
-    const nextDomain = validMirrors[(idx + 1) % validMirrors.length];
+    const sameBackendFamily = new Set(['vidsrc.sh', 'vidsrc2.ru', 'vidsrc.ir']);
+
+    let nextDomain = validMirrors[(idx + 1) % validMirrors.length];
+    // When stuck in Fire TV WebView fallback on a vidsrc.sh family mirror, jump straight to an independent backend (e.g. vidsrc.cc / vidsrc.icu)
+    if (isTvMode && sameBackendFamily.has(activeDomain.toLowerCase())) {
+      const independentMirror = validMirrors.find(d => !sameBackendFamily.has(d.toLowerCase()));
+      if (independentMirror) {
+        nextDomain = independentMirror;
+      }
+    }
+
+    window.CineStreamNative?.resetNativePlayerSession?.();
     if (nextDomain && nextDomain !== activeDomain) {
       setIsRotatingMirror(true);
       onChangeDomain(nextDomain);
@@ -1435,7 +1449,14 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     const onNativeFallback = () => nativeBridgeCallbacksRef.current.onFallback();
     const onVttMessage = (ev: MessageEvent) => {
       const data = ev.data;
-      if (data && typeof data === 'object' && data.type === 'CS_NATIVE_VTT' && typeof data.vtt === 'string') {
+      if (
+        data &&
+        typeof data === 'object' &&
+        data.type === 'CS_NATIVE_VTT' &&
+        typeof data.vtt === 'string' &&
+        data.vtt.length <= 2 * 1024 * 1024 &&
+        (data.vtt.trimStart().startsWith('WEBVTT') || data.vtt.includes('-->'))
+      ) {
         window.CineStreamNative?.onNativeSubtitleVtt?.(data.vtt);
       }
     };

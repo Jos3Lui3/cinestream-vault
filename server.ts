@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
 import dns from 'dns';
 import express from 'express';
@@ -7,8 +8,9 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import zlib from 'zlib';
+import { registerTraktRoutes } from './server/traktOAuth.ts';
+import { registerMediaExtrasRoutes } from './server/mediaExtrasRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -514,23 +516,216 @@ async function syncMirrorsWithOfficialDirectory(
   return { store, liveDomains, syncedFromDirectory: Boolean(dir) };
 }
 
-async function probeMirrorDomain(mirror: DomainMirror): Promise<DomainMirror> {
-  const start = Date.now();
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3800);
+// Shared SSRF Guard, Safe Public Fetch & Bounded Body Reader (used across all outbound proxy/probe routes)
+const isPrivateOrReservedIp = (ipRaw: string): boolean => {
+  const ip = ipRaw.trim().toLowerCase();
+  if (!ip) return true;
+  const mappedV4 = ip.startsWith('::ffff:') ? ip.slice(7) : null;
+  if (mappedV4 && net.isIPv4(mappedV4)) {
+    return isPrivateOrReservedIp(mappedV4);
+  }
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true; // Multicast & Reserved
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // Unique Local
+    if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
+      return true; // Link-local fe80::/10
+    }
+    if (ip.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+  return true;
+};
+
+const validatePublicSportsUrl = async (
+  rawUrl: string,
+  requireHttps = false
+): Promise<URL | null> => {
+  if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (requireHttps) {
+    if (parsed.protocol !== 'https:') return null;
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return null;
+  }
+
+  if (net.isIP(host)) {
+    return isPrivateOrReservedIp(host) ? null : parsed;
+  }
 
   try {
-    const response = await fetch(`https://${mirror.domain}`, {
-      method: 'HEAD',
-      signal: controller.signal,
-      headers: {
+    const addresses = await dns.promises.lookup(host, { all: true, verbatim: true });
+    if (!addresses || addresses.length === 0) return null;
+    for (const entry of addresses) {
+      if (isPrivateOrReservedIp(entry.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const safeFetchPublicUrl = async (
+  initialUrl: string,
+  options: {
+    method?: 'GET' | 'HEAD';
+    timeoutMs?: number;
+    accept?: string;
+    referer?: string;
+    maxRedirects?: number;
+    requireHttps?: boolean;
+  } = {}
+): Promise<{ response: globalThis.Response; finalUrl: string } | null> => {
+  const maxRedirects = options.maxRedirects ?? 5;
+  const timeoutMs = options.timeoutMs ?? 8000;
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safeTarget = await validatePublicSportsUrl(currentUrl, Boolean(options.requireHttps));
+    if (!safeTarget) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = {
         'User-Agent':
-          'Mozilla/5.0 (Android 14; Mobile; rv:124.0) Gecko/124.0 Firefox/124.0'
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
+        Accept: options.accept || '*/*'
+      };
+      if (options.referer) {
+        headers.Referer = options.referer;
       }
+      const response = await fetch(safeTarget.toString(), {
+        method: options.method || 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers
+      });
+      clearTimeout(timer);
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) return { response, finalUrl: safeTarget.toString() };
+        currentUrl = new URL(location, safeTarget).toString();
+        continue;
+      }
+      return { response, finalUrl: safeTarget.toString() };
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+  return null;
+};
+
+const readBufferWithLimit = async (
+  response: globalThis.Response,
+  maxBytes: number
+): Promise<Buffer | null> => {
+  const contentLength = Number(response.headers.get('content-length') || '0');
+  if (contentLength > maxBytes) return null;
+  if (!response.body) {
+    const ab = await response.arrayBuffer();
+    return ab.byteLength <= maxBytes ? Buffer.from(ab) : null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return Buffer.concat(chunks.map(c => Buffer.from(c)));
+};
+
+const VALID_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+const TRUSTED_SUBTITLE_HOST_SUFFIXES = [
+  'opensubtitles.org',
+  'opensubtitles.com',
+  'subdl.com',
+  'yifysubtitles.org',
+  'yifysubtitles.ch',
+  'subdivx.com',
+  'githubusercontent.com',
+  'vidsrc.sh',
+  'vidsrc2.ru',
+  'vidsrc.ir',
+  'vidsrc.cc',
+  'vidsrc.icu',
+  'vidsrc.me',
+  'vidsrc.to',
+  'vidsrc.xyz'
+];
+
+const isHostInAllowlist = (hostname: string, allowedSuffixes: string[]): boolean => {
+  const h = hostname.trim().toLowerCase();
+  return allowedSuffixes.some(suffix => h === suffix || h.endsWith(`.${suffix}`));
+};
+
+async function probeMirrorDomain(mirror: DomainMirror): Promise<DomainMirror> {
+  const start = Date.now();
+  try {
+    const fetched = await safeFetchPublicUrl(`https://${mirror.domain}`, {
+      method: 'HEAD',
+      timeoutMs: 3800,
+      maxRedirects: 2,
+      requireHttps: true
     });
-    clearTimeout(timeout);
+    if (!fetched) {
+      return {
+        ...mirror,
+        status: 'degraded',
+        latencyMs: null,
+        lastCheckedAt: new Date().toISOString()
+      };
+    }
     const latency = Date.now() - start;
-    const isReachable = response.status < 500;
+    const isReachable = fetched.response.status < 500;
     return {
       ...mirror,
       status: isReachable ? 'online' : 'degraded',
@@ -538,7 +733,6 @@ async function probeMirrorDomain(mirror: DomainMirror): Promise<DomainMirror> {
       lastCheckedAt: new Date().toISOString()
     };
   } catch {
-    clearTimeout(timeout);
     return {
       ...mirror,
       status: 'degraded',
@@ -624,7 +818,103 @@ async function startServer() {
   void syncMirrorsWithOfficialDirectory(initialStore, false).catch(() => {});
 
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+  app.use(cookieParser());
+
+  // Global defensive security headers (intentionally omitting X-Frame-Options to preserve iframe embedding)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || req.header('x-forwarded-proto') === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Zero-dependency bounded per-IP sliding-window rate limiter
+  const createRateLimiter = (opts: { windowMs: number; max: number; message: string }) => {
+    const buckets = new Map<string, { count: number; resetAt: number }>();
+    return (req: Request, res: Response, next: () => void) => {
+      const now = Date.now();
+      const rawIp =
+        (typeof req.ip === 'string' && req.ip) ||
+        req.socket.remoteAddress ||
+        'unknown';
+      const key = rawIp.slice(0, 64);
+
+      if (buckets.size > 4000) {
+        for (const [k, b] of buckets.entries()) {
+          if (b.resetAt <= now) buckets.delete(k);
+        }
+        if (buckets.size > 5000) buckets.clear();
+      }
+
+      const existing = buckets.get(key);
+      if (!existing || existing.resetAt <= now) {
+        buckets.set(key, { count: 1, resetAt: now + opts.windowMs });
+        next();
+        return;
+      }
+
+      existing.count += 1;
+      if (existing.count > opts.max) {
+        const retrySec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+        res.setHeader('Retry-After', String(retrySec));
+        res.status(429).json({ error: opts.message });
+        return;
+      }
+      next();
+    };
+  };
+
+  const domainMutateLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    message: 'Demasiados cambios de servidor. Espera unos minutos antes de reintentar.'
+  });
+  const e2eeLookupLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 10,
+    message: 'Demasiados intentos de código TV. Espera unos minutos por seguridad.'
+  });
+  const e2eeWriteLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    message: 'Demasiadas sincronizaciones seguidas. Espera un momento.'
+  });
+  const e2eeReadLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 60,
+    message: 'Demasiadas consultas de bóveda. Espera un momento.'
+  });
+  const tvAuthCreateLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    message: 'Demasiados códigos QR generados. Espera unos minutos.'
+  });
+  const tvAuthApproveLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    message: 'Demasiados intentos de autorización TV. Espera unos minutos.'
+  });
+  const tvAuthPollLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 240,
+    message: 'Límite de verificación temporal alcanzado.'
+  });
+  const aiRouteLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 45,
+    message: 'Límite temporal de traducciones/consultas alcanzado. Intenta en unos minutos.'
+  });
+  const probeLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    max: 30,
+    message: 'Demasiadas comprobaciones seguidas. Espera un momento.'
+  });
 
   // 1. Domain Health & Automatic Official Directory Sync API (vidsrc-domains.me)
   app.get('/api/domains/status', async (_req: Request, res: Response) => {
@@ -643,7 +933,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/domains/probe', async (req: Request, res: Response) => {
+  app.post('/api/domains/probe', domainMutateLimiter, async (req: Request, res: Response) => {
     const store = loadStore();
     const { autoPromote } = req.body as { autoPromote?: boolean };
 
@@ -699,7 +989,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/domains/add', async (req: Request, res: Response) => {
+  app.post('/api/domains/add', domainMutateLimiter, async (req: Request, res: Response) => {
     const store = loadStore();
     const { domain, notes, setAsActive } = req.body as {
       domain?: string;
@@ -707,7 +997,7 @@ async function startServer() {
       setAsActive?: boolean;
     };
 
-    if (!domain || typeof domain !== 'string') {
+    if (!domain || typeof domain !== 'string' || domain.length > 160) {
       res.status(400).json({ error: 'Dominio inválido' });
       return;
     }
@@ -717,14 +1007,32 @@ async function startServer() {
       .toLowerCase()
       .replace(/^https?:\/\//, '')
       .replace(/^www\./, '')
-      .replace(/\/.*$/, '');
+      .replace(/\/.*$/, '')
+      .replace(/:\d+$/, '');
 
-    if (!cleanDomain || !cleanDomain.includes('.')) {
+    if (!cleanDomain || !VALID_HOSTNAME_RE.test(cleanDomain)) {
       res.status(400).json({ error: 'Formato de dominio inválido' });
       return;
     }
 
+    // SSRF guard: verify hostname resolves exclusively to public IPs before adding or probing
+    const verifiedTarget = await validatePublicSportsUrl(`https://${cleanDomain}`, true);
+    if (!verifiedTarget) {
+      res.status(403).json({ error: 'Dominio no permitido o inaccesible.' });
+      return;
+    }
+
     const existingIndex = store.mirrors.findIndex(m => m.domain === cleanDomain);
+    if (existingIndex < 0 && store.mirrors.length >= 20) {
+      res.status(400).json({ error: 'Límite de espejos personalizados alcanzado.' });
+      return;
+    }
+
+    const safeNotes =
+      typeof notes === 'string' && notes.trim()
+        ? notes.trim().slice(0, 120)
+        : 'Dominio personalizado añadido manualmente';
+
     const newMirror: DomainMirror = {
       domain: cleanDomain,
       urlTemplateMovie: `https://${cleanDomain}/embed/movie/{imdbId}`,
@@ -733,7 +1041,7 @@ async function startServer() {
       latencyMs: 75,
       lastCheckedAt: new Date().toISOString(),
       isPrimary: Boolean(setAsActive),
-      notes: notes?.trim() || 'Dominio personalizado añadido manualmente'
+      notes: safeNotes
     };
 
     const probed = await probeMirrorDomain(newMirror);
@@ -762,7 +1070,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/domains/select', (req: Request, res: Response) => {
+  app.post('/api/domains/select', domainMutateLimiter, (req: Request, res: Response) => {
     const store = loadStore();
     const { domain, autoUpdateEnabled } = req.body as {
       domain?: string;
@@ -773,16 +1081,17 @@ async function startServer() {
       store.autoUpdateEnabled = autoUpdateEnabled;
     }
 
-    if (domain) {
-      const found = store.mirrors.find(m => m.domain === domain);
+    if (typeof domain === 'string' && domain.trim()) {
+      const cleanDomain = domain.trim().toLowerCase();
+      const found = store.mirrors.find(m => m.domain === cleanDomain);
       if (found) {
-        store.activeDomain = domain;
+        store.activeDomain = cleanDomain;
         store.mirrors = store.mirrors.map(m => ({
           ...m,
-          isPrimary: m.domain === domain
+          isPrimary: m.domain === cleanDomain
         }));
         for (const acc of Object.values(store.accounts)) {
-          acc.activeDomain = domain;
+          acc.activeDomain = cleanDomain;
         }
       }
     }
@@ -795,55 +1104,69 @@ async function startServer() {
     });
   });
 
-  // 2. Clean Embed Proxy Sanitizer (Firefox Anti-Ad list + Strips VidSrc Sandbox Detector)
+  // 2. Clean Embed Proxy Sanitizer (SSRF-hardened + Allowlisted Embed Mirrors + Safe Origin Serialization)
   app.get('/api/proxy/embed', async (req: Request, res: Response) => {
-    const targetUrl = req.query.url as string | undefined;
+    const targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!targetUrl || !targetUrl.startsWith('https://')) {
       res.status(400).send('URL de reproducción inválida');
       return;
     }
 
+    const store = loadStore();
+    const allowedEmbedHosts = [
+      ...store.mirrors.map(m => m.domain.toLowerCase()),
+      'vidsrc.sh',
+      'vidsrc2.ru',
+      'vidsrc.ir',
+      'vidsrc.cc',
+      'vidsrc.icu',
+      'vidsrc.me',
+      'vidsrc.to',
+      'vidsrc.xyz'
+    ];
+
     let parsedTarget: URL;
     try {
       parsedTarget = new URL(targetUrl);
-      const h = parsedTarget.hostname.toLowerCase();
-      if (
-        h === 'localhost' ||
-        h === '127.0.0.1' ||
-        h === '::1' ||
-        h.startsWith('10.') ||
-        h.startsWith('192.168.') ||
-        h.startsWith('169.254.') ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(h)
-      ) {
-        res.status(403).send('Destino bloqueado');
-        return;
-      }
     } catch {
       res.status(400).send('URL inválida');
       return;
     }
 
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6500);
-      const upstream = await fetch(parsedTarget.toString(), {
-        signal: controller.signal,
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
-          Referer: parsedTarget.origin
-        }
-      });
-      clearTimeout(timeout);
-      let html = await upstream.text();
+    if (!isHostInAllowlist(parsedTarget.hostname, allowedEmbedHosts)) {
+      res.status(403).send('Dominio de reproducción no autorizado.');
+      return;
+    }
 
-      const origin = parsedTarget.origin;
+    try {
+      const fetched = await safeFetchPublicUrl(parsedTarget.toString(), {
+        timeoutMs: 6500,
+        maxRedirects: 3,
+        requireHttps: true,
+        referer: parsedTarget.origin
+      });
+      if (!fetched) {
+        res.status(403).send('Destino bloqueado o inaccesible.');
+        return;
+      }
+
+      const buf = await readBufferWithLimit(fetched.response, 3 * 1024 * 1024);
+      if (!buf) {
+        res.status(413).send('Respuesta demasiado grande.');
+        return;
+      }
+
+      let html = buf.toString('utf-8');
+      const finalOrigin = new URL(fetched.finalUrl).origin;
+      const safeOriginAttr = finalOrigin.replace(/["'<>]/g, '');
+      const safeOriginJson = JSON.stringify(finalOrigin);
+
       // Inject Firefox uBlock-style anti-ad, anti-popup & anti-sandbox-detector shield
       const antiAdAndSandboxBypassScript = `
-        <base href="${origin}/" />
+        <base href="${safeOriginAttr}/" />
         <script>
           (function() {
+            var EMBED_ORIGIN = ${safeOriginJson};
             try {
               Object.defineProperty(window, 'frameElement', {
                 get: function() { return null; },
@@ -856,7 +1179,7 @@ async function startServer() {
             try {
               var origAnchorClick = HTMLAnchorElement.prototype.click;
               HTMLAnchorElement.prototype.click = function() {
-                if (this.target === '_blank' || (this.href && this.href.indexOf('${origin}') !== 0)) {
+                if (this.target === '_blank' || (this.href && this.href.indexOf(EMBED_ORIGIN) !== 0)) {
                   return;
                 }
                 return origAnchorClick.apply(this, arguments);
@@ -865,7 +1188,7 @@ async function startServer() {
             document.addEventListener('click', function(e) {
               var el = e.target;
               while (el && el !== document.body) {
-                if (el.tagName === 'A' && (el.target === '_blank' || (el.href && !el.href.includes('${origin}')))) {
+                if (el.tagName === 'A' && (el.target === '_blank' || (el.href && !el.href.includes(EMBED_ORIGIN)))) {
                   e.preventDefault();
                   e.stopPropagation();
                   return false;
@@ -890,7 +1213,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(html);
     } catch {
-      res.redirect(parsedTarget.toString());
+      res.status(502).send('No se pudo cargar el reproductor remoto.');
     }
   });
 
@@ -1065,44 +1388,67 @@ async function startServer() {
     });
   });
 
-  // Download & decompress external subtitle file (.gz or .srt/.vtt) via backend proxy
+  // Download & decompress external subtitle file (.gz or .srt/.vtt) via SSRF-hardened allowlisted proxy
   app.get('/api/subtitles/fetch', async (req: Request, res: Response) => {
-    const url = (req.query.url as string) || '';
+    const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!url.startsWith('https://')) {
       res.status(400).json({ error: 'URL de subtítulo inválida' });
       return;
     }
 
+    let parsedUrl: URL;
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6500);
-      const upstream = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'
-        }
-      });
-      clearTimeout(timeout);
+      parsedUrl = new URL(url);
+    } catch {
+      res.status(400).json({ error: 'URL de subtítulo inválida' });
+      return;
+    }
 
-      if (!upstream.ok) {
+    if (!isHostInAllowlist(parsedUrl.hostname, TRUSTED_SUBTITLE_HOST_SUFFIXES)) {
+      res.status(403).json({ error: 'Servidor de subtítulos no autorizado.' });
+      return;
+    }
+
+    try {
+      const fetched = await safeFetchPublicUrl(parsedUrl.toString(), {
+        timeoutMs: 6500,
+        maxRedirects: 3,
+        requireHttps: true
+      });
+      if (!fetched) {
+        res.status(403).json({ error: 'Destino de subtítulos bloqueado o inaccesible.' });
+        return;
+      }
+
+      const finalHost = new URL(fetched.finalUrl).hostname;
+      if (!isHostInAllowlist(finalHost, TRUSTED_SUBTITLE_HOST_SUFFIXES)) {
+        res.status(403).json({ error: 'Redirección de subtítulos fuera de servidores autorizados.' });
+        return;
+      }
+
+      if (!fetched.response.ok) {
         res.status(502).json({ error: 'Servidor de subtítulos no disponible temporalmente.' });
         return;
       }
 
-      const arrayBuf = await upstream.arrayBuffer();
-      const rawBuffer = Buffer.from(arrayBuf);
+      const rawBuffer = await readBufferWithLimit(fetched.response, 2 * 1024 * 1024);
+      if (!rawBuffer) {
+        res.status(413).json({ error: 'Archivo de subtítulos demasiado grande.' });
+        return;
+      }
+
       let decodedBuffer = rawBuffer;
 
-      // Decompress gzip if magic bytes are 0x1f 0x8b or URL ends with .gz
+      // Decompress gzip with strict output ceiling (prevents zip-bomb memory exhaustion)
       if (
         (rawBuffer.length > 2 && rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b) ||
         url.toLowerCase().endsWith('.gz')
       ) {
         try {
-          decodedBuffer = zlib.gunzipSync(rawBuffer);
+          decodedBuffer = zlib.gunzipSync(rawBuffer, { maxOutputLength: 4 * 1024 * 1024 });
         } catch {
-          decodedBuffer = rawBuffer;
+          res.status(413).json({ error: 'Archivo comprimido inválido o excede el tamaño seguro.' });
+          return;
         }
       }
 
@@ -1227,7 +1573,7 @@ async function startServer() {
   };
 
   // 4. AI / Fast Subtitle & Comment Translation Endpoint
-  app.post('/api/subtitles/translate', async (req: Request, res: Response) => {
+  app.post('/api/subtitles/translate', aiRouteLimiter, async (req: Request, res: Response) => {
     const { cues, targetLanguage, mediaTitle } = req.body as {
       cues?: Array<{
         id: number;
@@ -1361,7 +1707,7 @@ async function startServer() {
   });
 
   // 4a. On-Demand Synopsis / Short Text Translator for UI Language Sync
-  app.post('/api/translate/text', async (req: Request, res: Response) => {
+  app.post('/api/translate/text', aiRouteLimiter, async (req: Request, res: Response) => {
     const { text, targetLanguage } = req.body as {
       text?: unknown;
       targetLanguage?: unknown;
@@ -1410,10 +1756,13 @@ async function startServer() {
     }
   });
 
-  // 4b. CORS-Enabled WebVTT Subtitle Hosting for vidsrc.sh native `sub_url` parameter
-  const hostedSubtitleTracks = new Map<string, string>();
+  // 4b. CORS-Enabled WebVTT Subtitle Hosting (Memory-Bounded LRU + 2h TTL)
+  const MAX_HOSTED_SUBTITLE_TRACKS = 60;
+  const MAX_HOSTED_SUBTITLE_BYTES = 1024 * 1024;
+  const HOSTED_SUBTITLE_TTL_MS = 2 * 60 * 60 * 1000;
+  const hostedSubtitleTracks = new Map<string, { content: string; expiresAt: number }>();
 
-  app.post('/api/subtitles/host', (req: Request, res: Response) => {
+  app.post('/api/subtitles/host', aiRouteLimiter, (req: Request, res: Response) => {
     const { trackId, srtOrVttContent } = req.body as {
       trackId?: string;
       srtOrVttContent?: string;
@@ -1423,8 +1772,24 @@ async function startServer() {
       res.status(400).json({ error: 'Contenido de subtítulos vacío' });
       return;
     }
+    if (Buffer.byteLength(srtOrVttContent, 'utf-8') > MAX_HOSTED_SUBTITLE_BYTES) {
+      res.status(413).json({ error: 'El subtítulo excede el límite permitido (1 MB).' });
+      return;
+    }
 
-    const cleanId = (trackId || `sub-${Date.now()}`).replace(/[^a-zA-Z0-9-_]/g, '-');
+    const now = Date.now();
+    for (const [k, entry] of hostedSubtitleTracks.entries()) {
+      if (entry.expiresAt <= now) hostedSubtitleTracks.delete(k);
+    }
+    while (hostedSubtitleTracks.size >= MAX_HOSTED_SUBTITLE_TRACKS) {
+      const oldestKey = hostedSubtitleTracks.keys().next().value;
+      if (!oldestKey) break;
+      hostedSubtitleTracks.delete(oldestKey);
+    }
+
+    const cleanId = (typeof trackId === 'string' && trackId ? trackId : `sub-${now}`)
+      .replace(/[^a-zA-Z0-9-_]/g, '-')
+      .slice(0, 80);
     // Convert SRT comma timestamps (00:01:15,400) to WebVTT dot timestamps (00:01:15.400)
     const normalizedLines = srtOrVttContent
       .replace(/\r\n/g, '\n')
@@ -1433,7 +1798,10 @@ async function startServer() {
       ? normalizedLines
       : `WEBVTT\n\n${normalizedLines}`;
 
-    hostedSubtitleTracks.set(cleanId, vttPayload);
+    hostedSubtitleTracks.set(cleanId, {
+      content: vttPayload,
+      expiresAt: now + HOSTED_SUBTITLE_TTL_MS
+    });
     res.json({
       trackId: cleanId,
       relativePath: `/api/subtitles/raw/${cleanId}.vtt`
@@ -1448,11 +1816,16 @@ async function startServer() {
   });
 
   app.get('/api/subtitles/raw/:fileName', (req: Request, res: Response) => {
-    const rawName = (req.params.fileName || '').replace(/\.(vtt|srt)$/i, '');
-    const vttContent = hostedSubtitleTracks.get(rawName);
+    const rawName = (req.params.fileName || '')
+      .replace(/\.(vtt|srt)$/i, '')
+      .replace(/[^a-zA-Z0-9-_]/g, '')
+      .slice(0, 80);
+    const entry = hostedSubtitleTracks.get(rawName);
+    const vttContent = entry && entry.expiresAt > Date.now() ? entry.content : null;
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     if (!vttContent) {
       res.send(`WEBVTT\n\n1\n00:00:01.000 --> 00:00:08.000\nSubtítulo externo sincronizado desde La App.\n`);
       return;
@@ -1536,8 +1909,8 @@ async function startServer() {
     }
   };
 
-  // Lookup vaultId from a 6-digit TV pairing code (NEVER grants decryption without the user's PIN)
-  app.get('/api/vault/e2ee/lookup/:pairingCode', (req: Request, res: Response) => {
+  // Lookup vaultId from a 6-digit TV pairing code (rate-limited; NEVER grants decryption without the user's PIN)
+  app.get('/api/vault/e2ee/lookup/:pairingCode', e2eeLookupLimiter, (req: Request, res: Response) => {
     const code = String(req.params.pairingCode || '').trim();
     if (!/^\d{6}$/.test(code)) {
       res.status(400).json({ error: 'Código TV inválido (debe tener 6 dígitos).' });
@@ -1550,6 +1923,7 @@ async function startServer() {
       res.status(404).json({ error: 'Código TV no encontrado. Activa Sync E2EE primero en tu dispositivo principal.' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       vaultId: match.vaultId,
       version: match.version,
@@ -1558,7 +1932,7 @@ async function startServer() {
   });
 
   // Fetch opaque encrypted blob for local browser decryption
-  app.get('/api/vault/e2ee/:vaultId', (req: Request, res: Response) => {
+  app.get('/api/vault/e2ee/:vaultId', e2eeReadLimiter, (req: Request, res: Response) => {
     const vaultId = String(req.params.vaultId || '').trim().toLowerCase();
     if (!VAULT_ID_REGEX.test(vaultId)) {
       res.status(400).json({ error: 'ID de bóveda inválido (3-48 caracteres alfanuméricos).' });
@@ -1567,6 +1941,7 @@ async function startServer() {
     const store = loadStore();
     const vaults = store.encryptedVaults || {};
     const vault = vaults[vaultId];
+    res.setHeader('Cache-Control', 'no-store');
     if (!vault) {
       res.json({ exists: false, version: 0 });
       return;
@@ -1584,7 +1959,7 @@ async function startServer() {
   });
 
   // Push a newly AES-256-GCM encrypted snapshot (blind storage, verified by domain-separated auth proof)
-  app.post('/api/vault/e2ee/:vaultId', (req: Request, res: Response) => {
+  app.post('/api/vault/e2ee/:vaultId', e2eeWriteLimiter, (req: Request, res: Response) => {
     const vaultId = String(req.params.vaultId || '').trim().toLowerCase();
     if (!VAULT_ID_REGEX.test(vaultId)) {
       res.status(400).json({ error: 'ID de bóveda inválido (usa 3-48 letras, números o guiones).' });
@@ -1649,7 +2024,11 @@ async function startServer() {
       return;
     }
 
-    // Create new blind encrypted vault
+    // Create new blind encrypted vault (bounded vault count to prevent storage exhaustion)
+    if (Object.keys(store.encryptedVaults).length >= 500) {
+      res.status(507).json({ error: 'Límite de bóvedas alcanzado en este servidor.' });
+      return;
+    }
     const authSalt = crypto.randomBytes(16).toString('hex');
     const authHash = hashAuthProof(authProof, authSalt);
     const usedCodes = new Set(Object.values(store.encryptedVaults).map(v => v.pairingCode));
@@ -1972,6 +2351,10 @@ async function startServer() {
       const pushPhoto = (url: string | undefined, caption: string, tag: string, isPoster = false) => {
         if (!url || !url.startsWith('http')) return;
         const cleanUrl = url.trim();
+        // Reject YTS ghost/default placeholder URLs returned when a movie has no slug (id: 0)
+        if (/\/assets\/images\/movies\/\/(?:large|medium)-screenshot|\/assets\/images\/movies\/\/background/i.test(cleanUrl)) {
+          return;
+        }
         if (seenUrls.has(cleanUrl)) return;
         seenUrls.add(cleanUrl);
         gallery.push({ url: cleanUrl, caption, tag, isPoster });
@@ -1993,8 +2376,7 @@ async function startServer() {
             v?: Array<{ l?: string; i?: { imageUrl?: string } }>;
           }>;
         };
-        const match =
-          (sugData.d || []).find(entry => entry.id?.toLowerCase() === cleanId) || sugData.d?.[0];
+        const match = (sugData.d || []).find(entry => entry.id?.toLowerCase() === cleanId);
         if (match) {
           amazonPoster =
             match.i?.imageUrl?.replace('_V1_.jpg', '_V1_UX600_.jpg') || match.i?.imageUrl || '';
@@ -2113,6 +2495,9 @@ async function startServer() {
             const ytsData = (await extraGalleryRes.json()) as {
               data?: {
                 movie?: {
+                  id?: number;
+                  imdb_code?: string;
+                  slug?: string | null;
                   large_screenshot_image1?: string;
                   large_screenshot_image2?: string;
                   large_screenshot_image3?: string;
@@ -2121,7 +2506,12 @@ async function startServer() {
               };
             };
             const ym = ytsData.data?.movie;
-            if (ym) {
+            const ytsMatchesExactMovie =
+              Boolean(ym) &&
+              Number(ym?.id) > 0 &&
+              Boolean(ym?.slug && String(ym.slug).trim()) &&
+              String(ym?.imdb_code || '').trim().toLowerCase() === cleanId;
+            if (ym && ytsMatchesExactMovie) {
               pushPhoto(ym.large_screenshot_image1, 'Escena de la Película #1', 'Escena HD');
               pushPhoto(ym.large_screenshot_image2, 'Escena de la Película #2', 'Escena HD');
               pushPhoto(ym.large_screenshot_image3, 'Escena de la Película #3', 'Escena HD');
@@ -4952,7 +5342,7 @@ async function startServer() {
     };
   }
 
-  app.post('/api/sagas/discover', async (req: Request, res: Response) => {
+  app.post('/api/sagas/discover', aiRouteLimiter, async (req: Request, res: Response) => {
     const rawQuery = String((req.body as { query?: string })?.query || '')
       .replace(/[\r\n\t]+/g, ' ')
       .trim()
@@ -6029,40 +6419,13 @@ Reglas:
     }
   });
 
-  // 6b. Safe Reachability & Latency Probe for User-Saved Sports Sources (handles rotating domains)
-  app.post('/api/sports/probe', async (req: Request, res: Response) => {
+  // 6b. SSRF-Hardened Reachability & Latency Probe for User-Saved Sports Sources (DNS + Redirect Hop Verified)
+  app.post('/api/sports/probe', probeLimiter, async (req: Request, res: Response) => {
     const { urls } = req.body as { urls?: unknown };
     if (!Array.isArray(urls) || urls.length === 0) {
       res.status(400).json({ error: 'Se requiere una lista de URLs para comprobar.' });
       return;
     }
-
-    const isSafePublicHttpUrl = (raw: string): URL | null => {
-      try {
-        const parsed = new URL(raw);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-        const host = parsed.hostname.toLowerCase();
-        if (
-          !host ||
-          host === 'localhost' ||
-          host.endsWith('.local') ||
-          host.endsWith('.internal') ||
-          host === '::1' ||
-          host.startsWith('[') ||
-          /^127\./.test(host) ||
-          /^10\./.test(host) ||
-          /^192\.168\./.test(host) ||
-          /^169\.254\./.test(host) ||
-          /^0\./.test(host) ||
-          /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-        ) {
-          return null;
-        }
-        return parsed;
-      } catch {
-        return null;
-      }
-    };
 
     const limitedUrls = urls
       .filter((u): u is string => typeof u === 'string' && u.length <= 512)
@@ -6070,29 +6433,23 @@ Reglas:
 
     const results = await Promise.all(
       limitedUrls.map(async rawUrl => {
-        const parsed = isSafePublicHttpUrl(rawUrl);
-        if (!parsed) {
-          return {
-            url: rawUrl,
-            status: 'offline' as const,
-            latencyMs: 0,
-            httpCode: 0
-          };
-        }
         const started = Date.now();
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4500);
-          const response = await fetch(parsed.toString(), {
+          const fetched = await safeFetchPublicUrl(rawUrl, {
             method: 'HEAD',
-            redirect: 'follow',
-            signal: controller.signal,
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'
-            }
+            timeoutMs: 4500,
+            maxRedirects: 3
           });
-          clearTimeout(timer);
+          if (!fetched) {
+            return {
+              url: rawUrl,
+              status: 'offline' as const,
+              latencyMs: Date.now() - started,
+              httpCode: 0,
+              blocksIframe: false
+            };
+          }
+          const { response } = fetched;
           const latencyMs = Date.now() - started;
           const reachable = response.status >= 200 && response.status < 500;
           const xfo = (response.headers.get('x-frame-options') || '').toUpperCase();
@@ -6122,157 +6479,6 @@ Reglas:
 
     res.json({ results, checkedAt: new Date().toISOString() });
   });
-
-  // 6c. Hardened SSRF Guard & Safe Public Fetch Helper for Sports HLS + Internal Viewer
-  const isPrivateOrReservedIp = (ipRaw: string): boolean => {
-    const ip = ipRaw.trim().toLowerCase();
-    if (!ip) return true;
-    const mappedV4 = ip.startsWith('::ffff:') ? ip.slice(7) : null;
-    if (mappedV4 && net.isIPv4(mappedV4)) {
-      return isPrivateOrReservedIp(mappedV4);
-    }
-    if (net.isIPv4(ip)) {
-      const parts = ip.split('.').map(Number);
-      if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return true;
-      const [a, b] = parts;
-      if (a === 0 || a === 10 || a === 127) return true;
-      if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-      if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
-      if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-      if (a === 192 && b === 168) return true; // RFC1918
-      if (a === 192 && b === 0) return true;
-      if (a === 198 && (b === 18 || b === 19)) return true;
-      if (a >= 224) return true; // Multicast & Reserved
-      return false;
-    }
-    if (net.isIPv6(ip)) {
-      if (ip === '::' || ip === '::1') return true;
-      if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // Unique Local
-      if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
-        return true; // Link-local fe80::/10
-      }
-      if (ip.startsWith('ff')) return true; // Multicast
-      return false;
-    }
-    return true;
-  };
-
-  const validatePublicSportsUrl = async (rawUrl: string): Promise<URL | null> => {
-    if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) return null;
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl.trim());
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.username || parsed.password) return null;
-
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      !host ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      host === 'metadata.google.internal'
-    ) {
-      return null;
-    }
-
-    if (net.isIP(host)) {
-      return isPrivateOrReservedIp(host) ? null : parsed;
-    }
-
-    try {
-      const addresses = await dns.promises.lookup(host, { all: true, verbatim: true });
-      if (!addresses || addresses.length === 0) return null;
-      for (const entry of addresses) {
-        if (isPrivateOrReservedIp(entry.address)) return null;
-      }
-      return parsed;
-    } catch {
-      return null;
-    }
-  };
-
-  const safeFetchPublicUrl = async (
-    initialUrl: string,
-    options: { timeoutMs?: number; accept?: string; referer?: string; maxRedirects?: number } = {}
-  ): Promise<{ response: globalThis.Response; finalUrl: string } | null> => {
-    const maxRedirects = options.maxRedirects ?? 5;
-    const timeoutMs = options.timeoutMs ?? 8000;
-    let currentUrl = initialUrl;
-
-    for (let hop = 0; hop <= maxRedirects; hop++) {
-      const safeTarget = await validatePublicSportsUrl(currentUrl);
-      if (!safeTarget) return null;
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const headers: Record<string, string> = {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
-          Accept: options.accept || '*/*'
-        };
-        if (options.referer) {
-          headers.Referer = options.referer;
-        }
-        const response = await fetch(safeTarget.toString(), {
-          method: 'GET',
-          redirect: 'manual',
-          signal: controller.signal,
-          headers
-        });
-        clearTimeout(timer);
-
-        if (response.status >= 300 && response.status < 400) {
-          const location = response.headers.get('location');
-          if (!location) return { response, finalUrl: safeTarget.toString() };
-          currentUrl = new URL(location, safeTarget).toString();
-          continue;
-        }
-        return { response, finalUrl: safeTarget.toString() };
-      } catch {
-        clearTimeout(timer);
-        return null;
-      }
-    }
-    return null;
-  };
-
-  const readBufferWithLimit = async (
-    response: globalThis.Response,
-    maxBytes: number
-  ): Promise<Buffer | null> => {
-    const contentLength = Number(response.headers.get('content-length') || '0');
-    if (contentLength > maxBytes) return null;
-    if (!response.body) {
-      const ab = await response.arrayBuffer();
-      return ab.byteLength <= maxBytes ? Buffer.from(ab) : null;
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          total += value.byteLength;
-          if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
-            return null;
-          }
-          chunks.push(value);
-        }
-      }
-    } catch {
-      return null;
-    }
-    return Buffer.concat(chunks.map(c => Buffer.from(c)));
-  };
 
   // 6d. Live Public Free Sports HLS (.m3u8) Channels Catalog (Cached 30 min)
   interface LiveSportsChannel {
@@ -7609,7 +7815,47 @@ Reglas:
     return out;
   };
 
-  app.post('/api/tv-auth/session', (_req: Request, res: Response) => {
+  const verifyGoogleTvCredential = async (
+    idToken: string | null,
+    accessToken: string | null
+  ): Promise<{ verified: boolean; email?: string; name?: string }> => {
+    const queryParam = idToken
+      ? `id_token=${encodeURIComponent(idToken)}`
+      : accessToken
+      ? `access_token=${encodeURIComponent(accessToken)}`
+      : null;
+    if (!queryParam) return { verified: false };
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?${queryParam}`, {
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!r.ok) return { verified: false };
+      const info = (await r.json()) as {
+        email?: string;
+        email_verified?: string | boolean;
+        name?: string;
+        sub?: string;
+        exp?: string | number;
+      };
+      const expNum = Number(info.exp || 0);
+      if (expNum > 0 && expNum * 1000 <= Date.now()) {
+        return { verified: false };
+      }
+      if (!info.sub && !info.email) return { verified: false };
+      return {
+        verified: true,
+        email: typeof info.email === 'string' ? info.email.slice(0, 120) : undefined,
+        name: typeof info.name === 'string' ? info.name.slice(0, 80) : undefined
+      };
+    } catch {
+      return { verified: false };
+    }
+  };
+
+  app.post('/api/tv-auth/session', tvAuthCreateLimiter, (_req: Request, res: Response) => {
     pruneExpiredTvAuthSessions();
     if (tvAuthSessions.size >= 200) {
       const oldestKey = tvAuthSessions.keys().next().value;
@@ -7639,7 +7885,7 @@ Reglas:
     res.json({ code, pollToken, expiresAt });
   });
 
-  app.post('/api/tv-auth/session/:code/approve', (req: Request, res: Response) => {
+  app.post('/api/tv-auth/session/:code/approve', tvAuthApproveLimiter, async (req: Request, res: Response) => {
     pruneExpiredTvAuthSessions();
     const rawCode = String(req.params.code || '')
       .trim()
@@ -7684,18 +7930,28 @@ Reglas:
       return;
     }
 
+    // Verify Google credential server-side before approving the TV session
+    const tokenCheck = await verifyGoogleTvCredential(idToken, accessToken);
+    if (!tokenCheck.verified) {
+      res.status(401).json({ error: 'Credencial de Google inválida o expirada. Vuelve a iniciar sesión.' });
+      return;
+    }
+
     session.status = 'approved';
     session.idToken = idToken;
     session.accessToken = accessToken;
     session.displayName =
-      typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : null;
-    session.email = typeof body.email === 'string' ? body.email.trim().slice(0, 120) : null;
+      tokenCheck.name ||
+      (typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : null);
+    session.email =
+      tokenCheck.email ||
+      (typeof body.email === 'string' ? body.email.trim().slice(0, 120) : null);
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true });
   });
 
-  app.get('/api/tv-auth/session/:code', (req: Request, res: Response) => {
+  app.get('/api/tv-auth/session/:code', tvAuthPollLimiter, (req: Request, res: Response) => {
     pruneExpiredTvAuthSessions();
     const rawCode = String(req.params.code || '')
       .trim()
@@ -7951,7 +8207,22 @@ Reglas:
     res.json(result);
   });
 
+  // Trakt OAuth 2.0 + Fire TV Device Pairing + History/Watchlist Sync
+  const traktLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    message: 'Demasiadas peticiones a Trakt. Espera un momento antes de reintentar.'
+  });
+  const extrasLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    max: 60,
+    message: 'Límite temporal de consultas de extras alcanzado. Espera un momento.'
+  });
+  registerTraktRoutes(app, traktLimiter);
+  registerMediaExtrasRoutes(app, extrasLimiter);
+
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa'

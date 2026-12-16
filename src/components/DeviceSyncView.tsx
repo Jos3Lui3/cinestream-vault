@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { UserVaultAccount } from '../../server';
 import { isInsideNativeAndroidApk } from '../firebase';
+import { TraktConnectCard, TraktPullResult } from './TraktConnectCard';
 
 export interface CloudUserSummary {
   uid: string;
@@ -62,6 +63,12 @@ interface DeviceSyncViewProps {
   onLockE2eeSession: () => void;
   onForceCloudSync: () => Promise<string | null>;
   onImportBackupJson: (parsed: Partial<UserVaultAccount>) => Promise<void>;
+  onPullFromTrakt?: (data: TraktPullResult) => Promise<string>;
+  getTraktPushPayload?: () => {
+    watchedMovieIds: string[];
+    watchedEpisodes: Record<string, string[]>;
+    watchlistItems: Array<{ imdbId: string; type: 'movie' | 'series' }>;
+  };
 }
 
 export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
@@ -90,7 +97,9 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
   onUnlockOrPairE2ee,
   onLockE2eeSession,
   onForceCloudSync,
-  onImportBackupJson
+  onImportBackupJson,
+  onPullFromTrakt,
+  getTraktPushPayload
 }) => {
   const [vaultIdInput, setVaultIdInput] = useState(account.accountKey);
   const [displayNameInput, setDisplayNameInput] = useState(account.displayName);
@@ -738,6 +747,14 @@ export const DeviceSyncView: React.FC<DeviceSyncViewProps> = ({
               </label>
             </div>
           </div>
+          {/* Trakt.tv Official Sync Card */}
+          {onPullFromTrakt && getTraktPushPayload && (
+            <TraktConnectCard
+              isTvMode={isTvMode}
+              onPullFromTrakt={onPullFromTrakt}
+              getPushPayload={getTraktPushPayload}
+            />
+          )}
         </div>
       </div>
     </div>

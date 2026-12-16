@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Bookmark,
   Compass,
+  Dices,
   Flame,
   Layers,
   QrCode,
@@ -30,6 +31,7 @@ interface TvNavigationRailProps {
   activeProfileName: string;
   cloudUser: CloudUserSummary | null;
   onSelectSection: (section: TvNavSection) => void;
+  onOpenRoulette?: () => void;
   onOpenQrLink: () => void;
   onExitTvMode?: () => void;
   showExitTvModeButton?: boolean;
@@ -40,6 +42,7 @@ export const TvNavigationRail: React.FC<TvNavigationRailProps> = ({
   activeProfileName,
   cloudUser,
   onSelectSection,
+  onOpenRoulette,
   onOpenQrLink,
   onExitTvMode,
   showExitTvModeButton = false
@@ -104,6 +107,16 @@ export const TvNavigationRail: React.FC<TvNavigationRailProps> = ({
               </button>
             );
           })}
+          {onOpenRoulette && (
+            <button
+              type="button"
+              onClick={onOpenRoulette}
+              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-left text-sm font-semibold text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-colors whitespace-nowrap mt-1"
+            >
+              <Dices className="w-5 h-5 shrink-0 text-amber-400" />
+              <span className="truncate">¿Qué vemos hoy?</span>
+            </button>
+          )}
         </nav>
       </div>
 

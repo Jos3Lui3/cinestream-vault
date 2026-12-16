@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CalendarClock,
   Cast,
   Check,
   ChevronLeft,
@@ -29,9 +30,11 @@ import {
 } from '../data/imdbCatalog';
 import { MovieSaga } from '../data/movieSagas';
 import { CustomList, WatchProgressEntry } from '../../server';
+import type { NextEpisodePayload } from '../../server/mediaExtrasRouter';
 import { MediaPoster } from './MediaPoster';
 import { ClearLogoTitle } from './ClearLogoTitle';
 import { SimilarTitlesSection } from './SimilarTitlesSection';
+import { MediaExtrasSection } from './MediaExtrasSection';
 import { UI_STRINGS, UiLanguage } from '../utils/i18n';
 
 import { PersonRoleHint } from './PersonProfileModal';
@@ -158,6 +161,38 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     available: null,
     quality: item.streamQuality || null
   });
+  const [nextEpInfo, setNextEpInfo] = useState<NextEpisodePayload | null>(null);
+
+  // Live Next Episode countdown for TV series & Anime (TVmaze + AniList)
+  useEffect(() => {
+    if (item.type !== 'series') {
+      setNextEpInfo(null);
+      return;
+    }
+    const cleanId = (item.imdbId || '').trim().toLowerCase();
+    if (!/^tt\d{6,10}$/.test(cleanId)) {
+      setNextEpInfo(null);
+      return;
+    }
+    let active = true;
+    const isAnime = (item.genres || []).some(g => /anime|animaci|animation/i.test(g));
+    const qs = new URLSearchParams({
+      imdbId: cleanId,
+      title: item.title || '',
+      isAnime: String(isAnime)
+    });
+    fetch(`/api/series/next-episode?${qs.toString()}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: NextEpisodePayload | null) => {
+        if (active) setNextEpInfo(data);
+      })
+      .catch(() => {
+        if (active) setNextEpInfo(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [item.imdbId, item.type, item.title]);
 
   // Live check availability & real stream quality (1080p/720p/CAM/404) on El Sitio before playing
   useEffect(() => {
@@ -1155,6 +1190,58 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                       </button>
                     )}
 
+                    {/* Season Completion Progress Bar + Live Next Episode Countdown */}
+                    {(seasonEpisodes.length > 0 || nextEpInfo?.nextEpisode || nextEpInfo?.showStatus) && (
+                      <div className="w-full flex flex-col gap-2 pt-1">
+                        {seasonEpisodes.length > 0 && (
+                          <div className="flex items-center gap-3">
+                            <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-400 transition-all"
+                                style={{
+                                  width: `${Math.round(
+                                    (watchedInSeasonCount / Math.max(1, seasonEpisodes.length)) * 100
+                                  )}%`
+                                }}
+                              />
+                            </div>
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                              {Math.round(
+                                (watchedInSeasonCount / Math.max(1, seasonEpisodes.length)) * 100
+                              )}
+                              % T{selectedSeason}
+                            </span>
+                          </div>
+                        )}
+
+                        {(nextEpInfo?.nextEpisode || nextEpInfo?.showStatus) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300">
+                            {nextEpInfo.nextEpisode && (
+                              <span className="inline-flex items-center gap-1.5 text-amber-300 font-semibold">
+                                <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  Próximo episodio:{' '}
+                                  {nextEpInfo.nextEpisode.season
+                                    ? `T${nextEpInfo.nextEpisode.season}:E${nextEpInfo.nextEpisode.episode}`
+                                    : `Ep. ${nextEpInfo.nextEpisode.episode}`}
+                                  {nextEpInfo.nextEpisode.name
+                                    ? ` «${nextEpInfo.nextEpisode.name}»`
+                                    : ''}{' '}
+                                  · {nextEpInfo.nextEpisode.label}
+                                </span>
+                              </span>
+                            )}
+                            {nextEpInfo.showStatus && (
+                              <span className="text-slate-400 font-mono text-[11px]">
+                                Estado: {nextEpInfo.showStatus}
+                                {nextEpInfo.network ? ` · ${nextEpInfo.network}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="w-full flex items-center gap-2 overflow-x-auto pb-1.5">
                       {availableSeasons.map(sNum => {
                         const epCount = hydratedItem.seasons?.[sNum]?.length;
@@ -1279,6 +1366,9 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 </div>
               );
             })()}
+
+          {/* 3B. EXTRAS, MAKING OF, INTERVIEWS, MULTI-RATINGS, POST-CREDITS, AWARDS & SOUNDTRACK */}
+          <MediaExtrasSection item={hydratedItem} />
 
           {/* 4. SIMILAR & RECOMMENDED TITLES (Live Paginated IMDb + Same-Saga Engine — prominent above reviews) */}
           {onSelectMedia && (

@@ -31,8 +31,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -1132,8 +1135,8 @@ class NativeTvPlayerOverlay(
             .setReadTimeoutMs(15_000)
             .setDefaultRequestProperties(headers)
 
-        // Stamp IP-bound ?token= / ?cast_token= onto static /pl/ sub-playlists and segments
-        val dataSourceFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+        // Stamp IP-bound ?token= / ?cast_token= onto static /pl/, /pla/, and /plp/ sub-playlists and segments
+        val tokenDataSourceFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
             val reqUri = dataSpec.uri
             val reqOrigin = "${reqUri.scheme}://${reqUri.authority}"
             if (
@@ -1149,6 +1152,12 @@ class NativeTvPlayerOverlay(
             } else {
                 dataSpec
             }
+        }
+
+        // Strip prepended JPEG header bytes from El Sitio /plp/ (/staticp/...jpg) MPEG-TS segments
+        // on the fly so ExoPlayer's TsExtractor decodes pure hardware video with zero WebView fallback
+        val dataSourceFactory = DataSource.Factory {
+            PhotoPrependStrippingDataSource(tokenDataSourceFactory.createDataSource())
         }
 
         // Rate-limit-safe Fire TV LoadControl: stays inside El Sitio's 6-segment (~28s) CDN window
@@ -1331,7 +1340,18 @@ class NativeTvPlayerOverlay(
         val mediaItemBuilder = MediaItem.Builder()
             .setUri(Uri.parse(params.streamUrl))
         val lowerUrl = params.streamUrl.lowercase()
-        val isHlsStream = lowerUrl.contains(".m3u8") || lowerUrl.contains("/pl/") || lowerUrl.contains("/hls/")
+        val isHlsStream = !lowerUrl.contains(".mp4") && (
+            lowerUrl.contains(".m3u8") ||
+                lowerUrl.contains("/pl/") ||
+                lowerUrl.contains("/pla/") ||
+                lowerUrl.contains("/plp/") ||
+                lowerUrl.contains("/pls/") ||
+                lowerUrl.contains("/plc/") ||
+                lowerUrl.contains("/plac/") ||
+                lowerUrl.contains("/pli/") ||
+                lowerUrl.contains("/plai/") ||
+                lowerUrl.contains("/hls/")
+            )
         if (isHlsStream) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
@@ -3129,5 +3149,91 @@ class NativeTvPlayerOverlay(
         val secs = s.toLongOrNull() ?: 0L
         val millis = ms.toLongOrNull() ?: 0L
         return ((hours * 3600L) + (mins * 60L) + secs) * 1000L + millis
+    }
+
+    /**
+     * Transparent Media3 DataSource wrapper that strips prepended JPEG bytes from El Sitio's
+     * Dec 2026 Photo-Prepend HLS (/plp/ -> /staticp/<ck>/<Q>/<code>-<hex>.jpg) MPEG-TS segments.
+     * For every other URL, acts as a zero-overhead passthrough.
+     */
+    private class PhotoPrependStrippingDataSource(
+        private val upstream: DataSource
+    ) : DataSource {
+        private var isPhotoStrippedSegment = false
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            upstream.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val urlStr = dataSpec.uri.toString()
+            val cut = computePhotoPrependBytes(urlStr)
+            isPhotoStrippedSegment = cut > 0L
+
+            if (cut > 0L && dataSpec.position > 0L) {
+                val shifted = dataSpec.buildUpon()
+                    .setPosition(dataSpec.position + cut)
+                    .build()
+                return upstream.open(shifted)
+            }
+
+            val upstreamLen = upstream.open(dataSpec)
+            if (cut > 0L && dataSpec.position == 0L) {
+                var remaining = cut
+                val skipBuf = ByteArray(8192)
+                while (remaining > 0L) {
+                    val toRead = minOf(skipBuf.size.toLong(), remaining).toInt()
+                    val n = upstream.read(skipBuf, 0, toRead)
+                    if (n == C.RESULT_END_OF_INPUT) break
+                    if (n > 0) remaining -= n.toLong()
+                }
+                return if (upstreamLen != C.LENGTH_UNSET.toLong()) {
+                    (upstreamLen - cut).coerceAtLeast(0L)
+                } else {
+                    C.LENGTH_UNSET.toLong()
+                }
+            }
+            return upstreamLen
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return upstream.read(buffer, offset, length)
+        }
+
+        override fun getUri(): Uri? = upstream.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> {
+            val raw = upstream.responseHeaders
+            if (!isPhotoStrippedSegment) return raw
+            val patched = HashMap<String, List<String>>(raw.size + 1)
+            for ((k, v) in raw) {
+                if (k.equals("Content-Type", ignoreCase = true) || k.equals("Content-Length", ignoreCase = true)) {
+                    continue
+                }
+                patched[k] = v
+            }
+            patched["Content-Type"] = listOf("video/mp2t")
+            return patched
+        }
+
+        override fun close() {
+            isPhotoStrippedSegment = false
+            upstream.close()
+        }
+
+        companion object {
+            private val STATICP_REGEX = Regex(
+                "/staticp/([0-9a-f]{32})/[0-9a-f]{32}/[A-Za-z0-9_-]{12,48}-([0-9a-f]{1,10})\\.jpg(?:$|\\?|#)",
+                setOf(RegexOption.IGNORE_CASE)
+            )
+
+            private fun computePhotoPrependBytes(url: String): Long {
+                val m = STATICP_REGEX.find(url) ?: return 0L
+                val ckPrefix = m.groupValues[1].take(7).toLongOrNull(16) ?: return 0L
+                val hexVal = m.groupValues[2].toLongOrNull(16) ?: return 0L
+                val cut = hexVal - ckPrefix
+                return if (cut in 1L..50_000_000L) cut else 0L
+            }
+        }
     }
 }

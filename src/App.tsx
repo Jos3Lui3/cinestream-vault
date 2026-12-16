@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   Compass,
+  Dices,
   Download,
   Flame,
   Info,
@@ -69,6 +70,9 @@ import { TvNavigationRail, TvNavSection } from './components/TvNavigationRail';
 import { TvQrDisplayModal, TvQrPhoneApproveModal } from './components/TvQrAuthModal';
 import { ClearLogoTitle } from './components/ClearLogoTitle';
 import { useNativeAppUpdater } from './components/ApkAutoUpdateCard';
+import { WhatToWatchModal } from './components/WhatToWatchModal';
+import type { TraktPullResult } from './components/TraktConnectCard';
+import type { NextEpisodePayload } from '../server/mediaExtrasRouter';
 import {
   countSagaEntries,
   getSagaAverageRating,
@@ -262,7 +266,7 @@ function sanitizeCustomLists(
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('explore');
-  const [listsInitialSection, setListsInitialSection] = useState<'continue' | 'calendar'>('continue');
+  const [listsInitialSection, setListsInitialSection] = useState<'continue' | 'calendar' | 'history' | 'stats'>('continue');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
   const [uiPrefs, setUiPrefs] = useState<UserUiPreferences>(() => readStoredUiPreferences());
   const uiPrefsRef = useRef<UserUiPreferences>(uiPrefs);
@@ -561,7 +565,9 @@ export default function App() {
     }
   }, [activePlayerItem]);
   const [isImdbModalOpen, setIsImdbModalOpen] = useState<boolean>(false);
+  const [isRouletteOpen, setIsRouletteOpen] = useState<boolean>(false);
   const [isLegalModalOpen, setIsLegalModalOpen] = useState<boolean>(false);
+  const [nextEpisodeMap, setNextEpisodeMap] = useState<Record<string, NextEpisodePayload>>({});
   const [isTvQrModalOpen, setIsTvQrModalOpen] = useState<boolean>(false);
   const [phoneTvLinkCode, setPhoneTvLinkCode] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -613,6 +619,47 @@ export default function App() {
   );
   const watchHistoryRef = useRef<WatchHistoryItem[]>(watchHistory);
   const activeProfileIdRef = useRef<string>(profilesStore.activeProfileId);
+
+  // Batch fetch live Next Episode countdowns (TVmaze + AniList) for series in Continuar Viendo
+  const activeContinueSeriesKey = useMemo(() => {
+    const entries = Object.values(account.watchProgress || {})
+      .filter(e => e.type === 'series' && /^tt\d{6,10}$/i.test(e.imdbId))
+      .slice(0, 10);
+    return entries.map(e => `${e.imdbId}:${e.title}`).join('|');
+  }, [account.watchProgress]);
+
+  useEffect(() => {
+    if (!activeContinueSeriesKey) return;
+    const entries = Object.values(account.watchProgress || {})
+      .filter(e => e.type === 'series' && /^tt\d{6,10}$/i.test(e.imdbId))
+      .slice(0, 10);
+    if (entries.length === 0) return;
+    let cancelled = false;
+    const items = entries.map(e => {
+      const catMatch = catalog.find(c => c.imdbId === e.imdbId);
+      const isAnime = Boolean(
+        catMatch?.genres?.some(g => /anime|animaci|animation/i.test(g))
+      );
+      return { imdbId: e.imdbId, title: e.title, isAnime };
+    });
+    fetch('/api/series/next-episodes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: { items?: Record<string, NextEpisodePayload> } | null) => {
+        if (!cancelled && data?.items) {
+          setNextEpisodeMap(prev => ({ ...prev, ...data.items }));
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeContinueSeriesKey]);
   const recentlyDeletedHistoryIdsRef = useRef<Map<string, number>>(new Map());
   const prevCloudHistoryIdsRef = useRef<Set<string>>(new Set());
   const hasAppliedFirstCloudHistoryRef = useRef<boolean>(false);
@@ -1303,6 +1350,10 @@ export default function App() {
       setSelectedDetailItem(null);
       return true;
     }
+    if (isRouletteOpen) {
+      setIsRouletteOpen(false);
+      return true;
+    }
     if (isImdbModalOpen) {
       setIsImdbModalOpen(false);
       return true;
@@ -1335,6 +1386,7 @@ export default function App() {
     selectedPerson,
     activePlayerItem,
     selectedDetailItem,
+    isRouletteOpen,
     isImdbModalOpen,
     isLegalModalOpen,
     activeSagasView.open,
@@ -2859,6 +2911,7 @@ export default function App() {
           activeProfileName={activeProfile?.name || 'Principal'}
           cloudUser={cloudUser}
           onSelectSection={handleSelectTvRailSection}
+          onOpenRoulette={() => setIsRouletteOpen(true)}
           onOpenQrLink={() => setIsTvQrModalOpen(true)}
           onExitTvMode={() => setIsTvMode(false)}
           showExitTvModeButton={!isHardwareFireTv}
@@ -2969,6 +3022,15 @@ export default function App() {
 
           <div className="flex flex-wrap items-center gap-3">
             <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => setIsRouletteOpen(true)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Dices className="w-3.5 h-3.5 text-amber-400" />
+              <span>¿Qué vemos hoy?</span>
+            </button>
+            <span aria-hidden="true">·</span>
             <button
               type="button"
               onClick={() => openSagasSection(null)}
@@ -3534,17 +3596,26 @@ export default function App() {
                           </>
                         )}
 
-                        {/* Bottom-Left Title + Episode Label (like "Bleach · S2E1" in Screenshot 1) */}
-                        <div className="absolute bottom-3 left-3.5 right-3.5 z-10 flex items-center justify-between gap-2">
-                          <p className="font-display text-sm sm:text-base font-bold text-white truncate drop-shadow">
-                            {entry.title}
-                            {entry.type === 'series' && entry.season && entry.episode
-                              ? ` · T${entry.season}E${entry.episode}`
-                              : ''}
-                          </p>
-                          <span className="text-[11px] font-mono tabular-nums text-amber-400 font-semibold shrink-0">
-                            {entry.progressPercent}%
-                          </span>
+                        {/* Bottom-Left Title + Episode Label + Live Next Episode Countdown */}
+                        <div className="absolute bottom-3 left-3.5 right-3.5 z-10 flex flex-col gap-0.5">
+                          {entry.type === 'series' &&
+                            nextEpisodeMap[entry.imdbId.toLowerCase()]?.nextEpisode && (
+                              <p className="text-[11px] font-mono text-emerald-300 truncate drop-shadow">
+                                Próx. ep:{' '}
+                                {nextEpisodeMap[entry.imdbId.toLowerCase()].nextEpisode!.label}
+                              </p>
+                            )}
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-display text-sm sm:text-base font-bold text-white truncate drop-shadow">
+                              {entry.title}
+                              {entry.type === 'series' && entry.season && entry.episode
+                                ? ` · T${entry.season}E${entry.episode}`
+                                : ''}
+                            </p>
+                            <span className="text-[11px] font-mono tabular-nums text-amber-400 font-semibold shrink-0">
+                              {entry.progressPercent}%
+                            </span>
+                          </div>
                         </div>
 
                         {/* Bottom Progress Bar */}
@@ -4267,6 +4338,7 @@ export default function App() {
             catalog={profileVisibleCatalog}
             watchProgress={account.watchProgress}
             watchHistory={watchHistory}
+            watchedEpisodes={account.watchedEpisodes}
             onPlayMedia={(item, season, episode) =>
               setActivePlayerItem({ item, season, episode })
             }
@@ -4281,6 +4353,8 @@ export default function App() {
             onClearHistory={handleClearHistory}
             onOpenQuickActions={item => setQuickActionsItem(item)}
             onOpenImdbModal={() => setIsImdbModalOpen(true)}
+            onOpenRoulette={() => setIsRouletteOpen(true)}
+            onSelectPerson={(name, role) => setSelectedPerson({ name, role })}
           />
         )}
 
@@ -4425,6 +4499,169 @@ export default function App() {
                 setPendingUnlockProfileId(activeProfile.id);
               }
             }}
+            onPullFromTrakt={async (data: TraktPullResult) => {
+              const newMediaItems: MediaItem[] = [];
+              const existingIds = new Set(catalog.map(c => c.imdbId));
+              const addIfMissing = (m: {
+                imdbId: string;
+                title: string;
+                year: string;
+                type: 'movie' | 'series';
+              }) => {
+                if (existingIds.has(m.imdbId)) return;
+                existingIds.add(m.imdbId);
+                newMediaItems.push({
+                  imdbId: m.imdbId,
+                  title: m.title,
+                  type: m.type,
+                  year: m.year || '2024',
+                  imdbRating: '8.0',
+                  genres: [m.type === 'series' ? 'Serie TV' : 'Película'],
+                  runtime: m.type === 'series' ? '45m / ep' : '2h 00m',
+                  synopsis: 'Importado desde tu cuenta personal de Trakt.tv.',
+                  cast: 'Catálogo IMDb',
+                  posterUrl: `https://images.metahub.space/poster/medium/${m.imdbId}/img`,
+                  backdropUrl: `https://images.metahub.space/background/medium/${m.imdbId}/img`,
+                  accentTone: 'amber'
+                });
+              };
+
+              for (const w of data.watchlist) addIfMissing(w);
+              for (const m of data.watchedMovies) addIfMissing({ ...m, type: 'movie' });
+              for (const s of data.watchedShows) addIfMissing({ ...s, type: 'series' });
+
+              if (newMediaItems.length > 0) {
+                handleBatchRegisterCatalogItems(newMediaItems);
+              }
+
+              // Merge Watchlist into existing Pendientes/Watchlist list (or create Trakt Watchlist)
+              const current = accountRef.current;
+              const watchlistIds = data.watchlist.map(w => w.imdbId);
+              let nextLists = [...current.customLists];
+              if (watchlistIds.length > 0) {
+                const targetIdx = nextLists.findIndex(
+                  l => /pendiente|watchlist|por ver|trakt/i.test(l.name) || l.id === 'watchlist'
+                );
+                if (targetIdx >= 0) {
+                  const mergedIds = Array.from(
+                    new Set([...nextLists[targetIdx].itemIds, ...watchlistIds])
+                  );
+                  nextLists[targetIdx] = {
+                    ...nextLists[targetIdx],
+                    itemIds: mergedIds,
+                    updatedAt: new Date().toISOString()
+                  };
+                } else {
+                  nextLists = [
+                    ...nextLists,
+                    {
+                      id: `trakt-watchlist-${Date.now()}`,
+                      name: 'Trakt Watchlist',
+                      description: 'Lista de pendientes importada desde Trakt.tv',
+                      iconName: 'bookmark',
+                      itemIds: watchlistIds,
+                      updatedAt: new Date().toISOString()
+                    }
+                  ];
+                }
+              }
+
+              // Merge Watched Episodes from Trakt Shows
+              const mergedWatchedEps: Record<string, string[]> = {
+                ...(current.watchedEpisodes || {})
+              };
+              let importedEpCount = 0;
+              for (const show of data.watchedShows) {
+                if (show.episodes.length === 0) continue;
+                const existingSet = new Set(mergedWatchedEps[show.imdbId] || []);
+                for (const epKey of show.episodes) {
+                  if (!existingSet.has(epKey)) {
+                    existingSet.add(epKey);
+                    importedEpCount += 1;
+                  }
+                }
+                mergedWatchedEps[show.imdbId] = Array.from(existingSet);
+              }
+
+              // Merge Watched Movies + Shows into Watch History
+              let updatedHist = [...watchHistoryRef.current];
+              for (const m of data.watchedMovies) {
+                updatedHist = recordWatchHistoryItem(activeProfileIdRef.current, {
+                  imdbId: m.imdbId,
+                  title: m.title,
+                  type: 'movie',
+                  year: m.year || '2024',
+                  imdbRating: '8.0',
+                  genres: ['Película'],
+                  runtime: '2h 00m',
+                  synopsis: 'Importado desde Trakt.tv.',
+                  cast: 'Catálogo IMDb',
+                  posterUrl: `https://images.metahub.space/poster/medium/${m.imdbId}/img`,
+                  accentTone: 'amber'
+                });
+              }
+              for (const s of data.watchedShows) {
+                updatedHist = recordWatchHistoryItem(activeProfileIdRef.current, {
+                  imdbId: s.imdbId,
+                  title: s.title,
+                  type: 'series',
+                  year: s.year || '2024',
+                  imdbRating: '8.0',
+                  genres: ['Serie TV'],
+                  runtime: '45m / ep',
+                  synopsis: 'Importado desde Trakt.tv.',
+                  cast: 'Catálogo IMDb',
+                  posterUrl: `https://images.metahub.space/poster/medium/${s.imdbId}/img`,
+                  accentTone: 'amber'
+                });
+              }
+              setWatchHistory(updatedHist);
+              saveWatchHistory(activeProfileIdRef.current, updatedHist);
+
+              const nextAccount: UserVaultAccount = {
+                ...current,
+                customLists: nextLists,
+                watchedEpisodes: mergedWatchedEps,
+                updatedAt: new Date().toISOString()
+              };
+              await pushAccountSync(nextAccount);
+              if (cloudUserRef.current?.uid && cloudUserRef.current.emailVerified) {
+                void pushAllStateToFirebase(cloudUserRef.current.uid, nextAccount, {
+                  includeCollections: true
+                }).catch(() => {});
+              }
+
+              return `Importado de Trakt: ${data.watchlist.length} en pendientes, ${data.watchedMovies.length} películas vistas y ${importedEpCount} episodios marcados.`;
+            }}
+            getTraktPushPayload={() => {
+              const current = accountRef.current;
+              const catalogMap = new Map(catalog.map(c => [c.imdbId, c]));
+              const watchedMovieIds = Array.from(
+                new Set(
+                  watchHistoryRef.current
+                    .filter(h => h.type === 'movie' && /^tt\d{6,10}$/i.test(h.imdbId))
+                    .map(h => h.imdbId)
+                )
+              );
+              const watchlistItems: Array<{ imdbId: string; type: 'movie' | 'series' }> = [];
+              const seenWl = new Set<string>();
+              for (const list of current.customLists) {
+                for (const id of list.itemIds || []) {
+                  if (seenWl.has(id) || !/^tt\d{6,10}$/i.test(id)) continue;
+                  seenWl.add(id);
+                  const found = catalogMap.get(id);
+                  watchlistItems.push({
+                    imdbId: id,
+                    type: found?.type === 'series' ? 'series' : 'movie'
+                  });
+                }
+              }
+              return {
+                watchedMovieIds,
+                watchedEpisodes: current.watchedEpisodes || {},
+                watchlistItems
+              };
+            }}
           />
         )}
       </main>
@@ -4510,6 +4747,33 @@ export default function App() {
           );
         })}
       </nav>
+      )}
+
+      {/* What To Watch Today Roulette & Couple Vote Modal (Mounted below Detail/Player so Back returns smoothly) */}
+      {isRouletteOpen && (
+        <WhatToWatchModal
+          catalog={profileVisibleCatalog}
+          customLists={account.customLists}
+          watchedIds={new Set(watchHistory.map(h => h.imdbId))}
+          onClose={() => setIsRouletteOpen(false)}
+          onPlayMedia={item => setActivePlayerItem({ item })}
+          onSelectMediaDetail={item => setSelectedDetailItem(item)}
+        />
+      )}
+
+      {/* Direct IMDb Link & Live Search Modal (Kept mounted below Detail/Player so Back preserves search & scroll) */}
+      {isImdbModalOpen && (
+        <ImdbResolverModal
+          activeDomain={activeDomain}
+          onClose={() => setIsImdbModalOpen(false)}
+          onAddMediaToCatalog={handleAddMediaToCatalog}
+          onPlayMedia={(item, season, episode) => {
+            setActivePlayerItem({ item, season, episode });
+          }}
+          onSelectDetailMedia={item => {
+            setSelectedDetailItem(item);
+          }}
+        />
       )}
 
       {/* IMDb Detail Sheet Modal (Synopsis, Trailer, Gallery, IMDb Rating, Episodes, Reviews & Similar) */}
@@ -4667,22 +4931,6 @@ export default function App() {
         );
       })()}
 
-      {/* Direct IMDb Link & Live Search Modal */}
-      {isImdbModalOpen && (
-        <ImdbResolverModal
-          activeDomain={activeDomain}
-          onClose={() => setIsImdbModalOpen(false)}
-          onAddMediaToCatalog={handleAddMediaToCatalog}
-          onPlayMedia={(item, season, episode) => {
-            setIsImdbModalOpen(false);
-            setActivePlayerItem({ item, season, episode });
-          }}
-          onSelectDetailMedia={item => {
-            setIsImdbModalOpen(false);
-            setSelectedDetailItem(item);
-          }}
-        />
-      )}
       {/* Long-Press / Right-Click / Fire TV Menu Quick Actions Sheet */}
       {quickActionsItem && (
         <MediaQuickActionsSheet

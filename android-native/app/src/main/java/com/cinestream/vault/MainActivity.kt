@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
     private var menuKeyDownAtMs: Long = 0L
 
     private val staticPlaylistPathRegex = Regex(
-        "^.*/pl/[a-z0-9_-]{30,}(?:/master\\.m3u8)?/?$",
+        "^.*/(?:pl|pla|plp|pls|plc|plac|pli|plai)/[a-z0-9_-]{24,}(?:/(?:master\\.m3u8|index\\.m3u8|[0-9a-f]{32}))?/?$",
         setOf(RegexOption.IGNORE_CASE)
     )
 
@@ -425,7 +425,9 @@ class MainActivity : AppCompatActivity() {
             "googleapis.com",
             "firebase.google.com",
             "g.co",
-            "run.app"
+            "run.app",
+            "trakt.tv",
+            "auth.trakt.tv"
         )
 
         // Clean modern Chrome Mobile UA (matches Blink WebView engine without "; wv)" token)
@@ -1169,8 +1171,13 @@ class MainActivity : AppCompatActivity() {
                 if (isFireOrAndroidTv && isTvPlayerOpen) {
                     val isSubtitleOrMeta = pathLower.endsWith(".vtt") ||
                         pathLower.endsWith(".srt") ||
+                        pathLower.endsWith(".ass") ||
+                        pathLower.endsWith(".ssa") ||
                         pathLower.contains("cache.php") ||
-                        pathLower.contains("sub")
+                        pathLower.contains("/subtitles/") ||
+                        pathLower.contains("/subs/") ||
+                        fullUrl.contains("subtitle=") ||
+                        pathLower.contains("thumbnail")
                     val streamHostParts = capturedStreamHost.lowercase().split(".")
                     val streamRootDomain = if (streamHostParts.size >= 2) {
                         "${streamHostParts[streamHostParts.size - 2]}.${streamHostParts.last()}"
@@ -1197,9 +1204,15 @@ class MainActivity : AppCompatActivity() {
                             pathLower.contains("/chunk") ||
                             pathLower.contains("/hls/") ||
                             pathLower.contains("/pl/") ||
+                            pathLower.contains("/pla/") ||
+                            pathLower.contains("/plp/") ||
                             pathLower.contains("/pls/") ||
                             pathLower.contains("/plc/") ||
-                            pathLower.contains("/pli/"))
+                            pathLower.contains("/plac/") ||
+                            pathLower.contains("/pli/") ||
+                            pathLower.contains("/plai/") ||
+                            pathLower.contains("/staticp/") ||
+                            pathLower.contains("/sa/"))
                     ) {
                         // Silence redundant WebView CDN downloads while Native ExoPlayer owns the stream
                         return WebResourceResponse(
@@ -1212,10 +1225,18 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
+                    val looksLikeDirectMp4 = !isSubtitleOrMeta &&
+                        (pathLower.endsWith(".mp4") || (fetchDest == "video" && !pathLower.endsWith(".webm"))) &&
+                        !pathLower.contains("preview") &&
+                        !pathLower.contains("trailer") &&
+                        !pathLower.contains("intro") &&
+                        !isBlockedAdHost(host)
+
                     val looksLikeHlsPlaylist = !isSubtitleOrMeta &&
                         (fullUrl.contains(".m3u8") ||
                             acceptHeader.contains("mpegurl") ||
-                            staticPlaylistPathRegex.matches(pathLower)) &&
+                            staticPlaylistPathRegex.matches(pathLower) ||
+                            looksLikeDirectMp4) &&
                         !pathLower.endsWith(".ts") &&
                         !pathLower.endsWith(".m4s") &&
                         !pathLower.endsWith(".js") &&
@@ -1277,9 +1298,15 @@ class MainActivity : AppCompatActivity() {
                     fullUrl.contains(".mpd") ||
                     pathLower.contains("/hls/") ||
                     pathLower.contains("/pl/") ||
+                    pathLower.contains("/pla/") ||
+                    pathLower.contains("/plp/") ||
                     pathLower.contains("/pls/") ||
                     pathLower.contains("/plc/") ||
+                    pathLower.contains("/plac/") ||
                     pathLower.contains("/pli/") ||
+                    pathLower.contains("/plai/") ||
+                    pathLower.contains("/staticp/") ||
+                    pathLower.contains("/sa/") ||
                     pathLower.contains("/seg") ||
                     pathLower.contains("/chunk")
                 ) {
@@ -1574,7 +1601,11 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (!url.isNullOrBlank() && !url.startsWith("about:")) {
                             authPopupContainer.visibility = View.VISIBLE
-                            statusLabel.text = "Iniciar sesión con Google"
+                            statusLabel.text = if (url.contains("trakt.tv", ignoreCase = true)) {
+                                "Iniciar sesión con Trakt"
+                            } else {
+                                "Iniciar sesión con Google"
+                            }
                         }
                     }
 
@@ -1976,6 +2007,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isTrustedCurrentWebPage(): Boolean {
+        val current = webView.url?.trim().orEmpty()
+        if (current.isEmpty()) return false
+        return try {
+            val currentUri = Uri.parse(current)
+            val currentHost = currentUri.host?.lowercase() ?: return false
+            val configuredHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase()
+            val defaultHost = Uri.parse(BuildConfig.APP_BASE_URL).host?.lowercase()
+            val validScheme = currentUri.scheme.equals("https", ignoreCase = true) ||
+                currentUri.scheme.equals(Uri.parse(getConfiguredServerUrl()).scheme, ignoreCase = true)
+            validScheme && (currentHost == configuredHost || currentHost == defaultHost)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     inner class NativeBridge {
         @JavascriptInterface
         fun isNativeApp(): Boolean = true
@@ -1994,17 +2041,26 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openServerUrlDialog() {
-            showServerUrlDialog()
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                showServerUrlDialog()
+            }
         }
 
         @JavascriptInterface
         fun checkForAppUpdate() {
-            appUpdateManager?.checkForUpdate()
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                appUpdateManager?.checkForUpdate()
+            }
         }
 
         @JavascriptInterface
         fun downloadAndInstallUpdate(downloadUrl: String) {
-            appUpdateManager?.downloadAndInstall(downloadUrl)
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                appUpdateManager?.downloadAndInstall(downloadUrl)
+            }
         }
 
         @JavascriptInterface
@@ -2079,6 +2135,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun tapViewportPoint(xRatio: Float, yRatio: Float) {
             runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
                 if (webView.width <= 0 || webView.height <= 0) return@runOnUiThread
                 val xPx = xRatio.coerceIn(0.05f, 0.95f) * webView.width
                 val yPx = yRatio.coerceIn(0.05f, 0.95f) * webView.height

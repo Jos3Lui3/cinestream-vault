@@ -39,6 +39,7 @@ import { ApkAutoUpdateCard } from './ApkAutoUpdateCard';
 import { CloudUserSummary, DeviceSyncView } from './DeviceSyncView';
 import { DomainManagerView } from './DomainManagerView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TraktConnectCard, TraktPullResult } from './TraktConnectCard';
 import { usePWAInstall, WEB_APP_VERSION } from '../hooks/usePWAInstall';
 import { APP_CHANGELOG } from '../data/changelog';
 
@@ -114,6 +115,12 @@ interface SettingsHubViewProps {
   onToggleProfileKidsMode: (profileId: string) => void;
   onDeleteProfile: (profileId: string) => void;
   onLockCurrentProfile: () => void;
+  onPullFromTrakt?: (data: TraktPullResult) => Promise<string>;
+  getTraktPushPayload?: () => {
+    watchedMovieIds: string[];
+    watchedEpisodes: Record<string, string[]>;
+    watchlistItems: Array<{ imdbId: string; type: 'movie' | 'series' }>;
+  };
 }
 
 export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
@@ -166,7 +173,9 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   onUpdateProfilePin,
   onToggleProfileKidsMode,
   onDeleteProfile,
-  onLockCurrentProfile
+  onLockCurrentProfile,
+  onPullFromTrakt,
+  getTraktPushPayload
 }) => {
   const [subTab, setSubTab] = useState<SettingsSubTab>(initialSection);
   const { isNativeAndroid, nativeVersion, nativeVersionCode } = usePWAInstall();
@@ -393,6 +402,15 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
             )}
           </div>
         </section>
+
+        {/* Block 1B: Vinculación con Trakt.tv (Código TV trakt.tv/activate) */}
+        {onPullFromTrakt && getTraktPushPayload && (
+          <TraktConnectCard
+            isTvMode
+            onPullFromTrakt={onPullFromTrakt}
+            getPushPayload={getTraktPushPayload}
+          />
+        )}
 
         {/* Block 2: Perfiles */}
         <section
@@ -1094,6 +1112,8 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
           onLockE2eeSession={onLockE2eeSession}
           onForceCloudSync={onForceCloudSync}
           onImportBackupJson={onImportBackupJson}
+          onPullFromTrakt={onPullFromTrakt}
+          getTraktPushPayload={getTraktPushPayload}
         />
       )}
 

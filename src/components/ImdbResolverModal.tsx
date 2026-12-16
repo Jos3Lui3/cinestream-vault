@@ -198,7 +198,7 @@ export const ImdbResolverModal: React.FC<ImdbResolverModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Buscador Oficial IMDb"
-      className="fixed inset-0 z-50 bg-[#07080C]/95 backdrop-blur-md flex flex-col overflow-y-auto"
+      className="fixed inset-0 z-40 bg-[#07080C]/95 backdrop-blur-md flex flex-col overflow-y-auto"
     >
       {/* Sticky Top Header Bar with Clear "Volver Atrás" Button */}
       <div className="sticky top-0 z-30 bg-[#0B0D14]/95 backdrop-blur-md border-b border-slate-800/90 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">

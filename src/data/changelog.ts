@@ -10,12 +10,67 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.22',
+    versionCode: 21,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Reproductor Nativo Fire TV actualizado al nuevo formato de El Sitio (cero franja negra + menú de calidad) y Trakt directo en Android',
+    isCurrent: true,
+    highlights: [
+      'Reproductor nativo Media3 ExoPlayer del Fire TV Stick actualizado para soportar el nuevo formato de transmisión de El Sitio (/plp/ con limpieza automática de encabezados de imagen y /pla/ adaptativo) más videos directos: elimina la pantalla negra inferior y recupera el menú completo de Ajustes (calidad, velocidad, Audio+, relación de aspecto y subtítulos).',
+      'Corregido un filtro interno que ignoraba enlaces si la ruta contenía las letras «sub» (frecuente en anime y rutas dinámicas).',
+      'Al pulsar «Servidor» desde el reproductor en Fire TV, ahora reinicia limpio el motor nativo y salta directo a un servidor independiente sin quedar atrapado en clones del mismo origen.',
+      'Autorización directa de Trakt.tv habilitada dentro del APK de Android (móvil/tablet) además del emparejamiento por código en Fire TV Stick.',
+      'Requiere recompilar la APK en GitHub Actions y actualizar encima en el Fire TV Stick y Android (vía OTA o instalador, sin desinstalar).',
+    ],
+  },
+  {
+    version: '1.0.21',
+    versionCode: 20,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Buscador IMDb con retorno directo, Extras/Making Of reforzados en Android y galería sin fotos repetidas',
+    highlights: [
+      'Al entrar en una ficha desde el Buscador de IMDb y pulsar «Volver Atrás», ahora regresas exactamente a tu búsqueda anterior con todas las fichas y la posición donde estabas, sin tener que volver a escribir.',
+      'Motor de Extras y «Making Of» actualizado a la API directa de YouTube con filtro bilingüe (títulos en español e inglés) y reproducción inline optimizada para Android y Fire TV, evitando bloqueos en Cloud Run.',
+      'Limpieza estricta de galerías en películas no disponibles en El Sitio para no mostrar fotos genéricas repetidas ni sugerencias de otros títulos.',
+      'Soporte completo para Trakt.tv OAuth 2.0 con PKCE sobre auth.trakt.tv sin necesidad de Client Secret.',
+    ],
+  },
+  {
+    version: '1.0.20',
+    versionCode: 20,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Ruleta «¿Qué vemos hoy?», Estadísticas personales, Extras/Making Of, Próximo Episodio y Trakt.tv',
+    highlights: [
+      'Nueva pantalla flotante «¿Qué vemos hoy?» accesible con un toque en Web/Móvil y desde el menú lateral del Fire TV Stick: incluye Ruleta Clásica con filtros por ambiente o duración y Modo Votación Rápida en Pareja/Familia (30 segundos).',
+      'Nueva pestaña «Estadísticas» dentro de Mis Listas (sin recargar ni distraer la pantalla de Inicio) con tus horas vistas reales, nota promedio, géneros y décadas favoritas, y los directores/actores que más repites.',
+      'Nueva sección «Extras, Premios y Detrás de Cámaras» dentro de cada ficha: muestra calificaciones combinadas, aviso de escenas post-créditos, guía parental, premios y videos de Making Of, entrevistas y banda sonora reproducibles dentro de La App (ocultando automáticamente lo que no tenga datos).',
+      'Seguimiento en vivo de «Próximo Episodio» para series y animes (vía TVmaze y AniList) con barra de progreso por temporada en la ficha y aviso discreto en Continuar Viendo.',
+      'Vinculación oficial con Trakt.tv (OAuth 2.0 en Web/Móvil y código de activación en Fire TV) para importar o subir tu historial, episodios vistos y lista de pendientes.',
+      'Actualización 100% Web y servidor: se activa al pulsar Publicar sin recompilar la APK.',
+    ],
+  },
+  {
+    version: '1.0.19.1',
+    versionCode: 20,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Blindaje integral de seguridad: protección de cuentas, servidor, subtítulos, QR de TV y APK',
+    highlights: [
+      'Verificación real en el servidor de la credencial de Google al vincular tu Fire TV Stick por QR, bloqueando intentos de suplantación o códigos falsos.',
+      'Límites automáticos contra fuerza bruta en códigos de vinculación de TV, bóveda cifrada E2EE, cambios de servidor y traducciones.',
+      'Blindaje de todas las rutas de descarga (subtítulos, reproductores y comprobadores de servidores) con listas de dominios confiables, verificación de IP pública en cada redirección y límites contra archivos maliciosos o exceso de memoria.',
+      'Cabeceras defensivas HTTP activadas en todo el servidor y refuerzo en la app Android/Fire TV (bloqueo de respaldos ADB de sesiones y control estricto de origen en el puente nativo y actualizador).',
+    ],
+  },
+  {
     version: '1.0.19',
     versionCode: 20,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Nuevo icono panorámico 16:9 para Amazon Fire TV Stick (sin bordes grises) + icono adaptativo Android',
-    isCurrent: true,
     highlights: [
       'Rediseñado por completo el mosaico 16:9 de Fire TV Stick con el logo dorado de CineStream Vault sobre fondo cinematográfico oscuro de borde a borde, al estilo de las apps nativas de TV.',
       'Agregados iconos dedicados solo para televisores (mipmap-television) en PNG de 8 bits junto con los banners Leanback 16:9 corregidos para eliminar las barras grises laterales en Fire TV sin alterar el icono cuadrado en móviles Android.',

@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BarChart3,
   Bookmark,
   Calendar,
   Check,
   CheckSquare,
   Clock,
+  Dices,
   FolderPlus,
   History,
   MoreVertical,
@@ -21,17 +23,21 @@ import { WatchHistoryItem } from '../utils/watchHistory';
 import { MediaPoster } from './MediaPoster';
 import { LongPressCard } from './LongPressCard';
 import { UpcomingCalendarPanel } from './UpcomingCalendarPanel';
+import { CinemaStatsView } from './CinemaStatsView';
+import { PersonRoleHint } from './PersonProfileModal';
 
 const CONTINUE_WATCHING_TAB_ID = '__continue_watching__';
 const HISTORY_TAB_ID = '__history__';
 const CALENDAR_TAB_ID = '__calendar__';
+const STATS_TAB_ID = '__stats__';
 
 interface CustomListsViewProps {
-  initialSection?: 'continue' | 'calendar' | 'history';
+  initialSection?: 'continue' | 'calendar' | 'history' | 'stats';
   lists: CustomList[];
   catalog: MediaItem[];
   watchProgress: Record<string, WatchProgressEntry>;
   watchHistory?: WatchHistoryItem[];
+  watchedEpisodes?: Record<string, string[]>;
   onPlayMedia: (item: MediaItem, season?: number, episode?: number) => void;
   onSelectMediaDetail?: (item: MediaItem) => void;
   onAddMediaToCatalog: (item: MediaItem) => void;
@@ -44,6 +50,8 @@ interface CustomListsViewProps {
   onClearHistory?: () => void;
   onOpenQuickActions: (item: MediaItem) => void;
   onOpenImdbModal: () => void;
+  onOpenRoulette?: () => void;
+  onSelectPerson?: (name: string, role: PersonRoleHint) => void;
 }
 
 export const CustomListsView: React.FC<CustomListsViewProps> = ({
@@ -52,6 +60,7 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   catalog,
   watchProgress,
   watchHistory = [],
+  watchedEpisodes = {},
   onPlayMedia,
   onSelectMediaDetail,
   onAddMediaToCatalog,
@@ -63,13 +72,17 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   onRemoveFromHistory,
   onClearHistory,
   onOpenQuickActions,
-  onOpenImdbModal
+  onOpenImdbModal,
+  onOpenRoulette,
+  onSelectPerson
 }) => {
   const [selectedListId, setSelectedListId] = useState<string>(
     initialSection === 'calendar'
       ? CALENDAR_TAB_ID
       : initialSection === 'history'
       ? HISTORY_TAB_ID
+      : initialSection === 'stats'
+      ? STATS_TAB_ID
       : CONTINUE_WATCHING_TAB_ID
   );
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
@@ -91,6 +104,8 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
       setSelectedListId(CALENDAR_TAB_ID);
     } else if (initialSection === 'history') {
       setSelectedListId(HISTORY_TAB_ID);
+    } else if (initialSection === 'stats') {
+      setSelectedListId(STATS_TAB_ID);
     }
   }, [initialSection]);
 
@@ -103,8 +118,9 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
   const isContinueWatchingActive = selectedListId === CONTINUE_WATCHING_TAB_ID;
   const isHistoryActive = selectedListId === HISTORY_TAB_ID;
   const isCalendarActive = selectedListId === CALENDAR_TAB_ID;
+  const isStatsActive = selectedListId === STATS_TAB_ID;
   const activeList =
-    !isContinueWatchingActive && !isHistoryActive && !isCalendarActive
+    !isContinueWatchingActive && !isHistoryActive && !isCalendarActive && !isStatsActive
       ? lists.find(l => l.id === selectedListId) || lists[0]
       : undefined;
 
@@ -260,6 +276,16 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {onOpenRoulette && (
+            <button
+              type="button"
+              onClick={onOpenRoulette}
+              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Dices className="w-4 h-4 text-amber-400" />
+              <span>¿Qué vemos hoy?</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImdbModal}
@@ -393,9 +419,26 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
           <span>Calendario</span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setSelectedListId(STATS_TAB_ID)}
+          className={`min-h-[46px] px-4 py-2 rounded-xl border text-left transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+            isStatsActive
+              ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+              : 'bg-[#11141E] hover:bg-slate-900 text-slate-200 border-slate-800'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 shrink-0" />
+          <span>Estadísticas</span>
+        </button>
+
         {lists.map(list => {
           const isSelected =
-            !isContinueWatchingActive && !isHistoryActive && !isCalendarActive && activeList?.id === list.id;
+            !isContinueWatchingActive &&
+            !isHistoryActive &&
+            !isCalendarActive &&
+            !isStatsActive &&
+            activeList?.id === list.id;
           const visibleCount = getVisibleItemsForList(list).length;
           return (
             <button
@@ -431,6 +474,16 @@ export const CustomListsView: React.FC<CustomListsViewProps> = ({
           }
           onPlayMedia={onPlayMedia}
           onAddMediaToCatalog={onAddMediaToCatalog}
+        />
+      ) : isStatsActive ? (
+        <CinemaStatsView
+          catalog={catalog}
+          watchProgress={watchProgress}
+          watchHistory={watchHistory}
+          watchedEpisodes={watchedEpisodes}
+          customLists={lists}
+          onSelectMediaDetail={onSelectMediaDetail}
+          onSelectPerson={onSelectPerson}
         />
       ) : (
         <>
