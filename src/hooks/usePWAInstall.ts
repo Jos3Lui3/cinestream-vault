@@ -5,7 +5,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export const WEB_APP_VERSION = '1.0.22';
+export const WEB_APP_VERSION = '1.0.23';
 
 export interface NativeAndroidBridgeInfo {
   isNativeApp: boolean;
@@ -31,6 +31,7 @@ declare global {
       setTvSeriesData?: (isSeries: boolean, season: number, episode: number, seasonsJson: string) => void;
       setTvSkipSegments?: (introStartSec: number, introEndSec: number, creditsStartSec: number) => void;
       setTvEndCreditsSimilars?: (similarsJson: string) => void;
+      setMobileFullscreenPrompt?: (promptJson: string) => void;
       resetNativePlayerSession?: () => void;
       onNativeSubtitleVtt?: (vttText: string) => void;
       checkForAppUpdate?: () => void;

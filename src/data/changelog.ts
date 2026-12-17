@@ -10,12 +10,37 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.23',
+    versionCode: 22,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Avisos flotantes dentro de pantalla completa en Android móvil (Saltar Intro, Siguiente capítulo y A continuación)',
+    isCurrent: true,
+    highlights: [
+      'En teléfonos y tablets Android, ahora aparecen tarjetas flotantes discretas directamente sobre el video en pantalla completa (sin tener que dar Atrás ni salir del reproductor) para «Saltar Intro», «Siguiente capítulo» en series y «A continuación» en películas.',
+      'Cada tarjeta flotante incluye botón de cierre rápido (✕), se ubica en la esquina inferior derecha sin tapar los controles ni gestos táctiles de El Sitio y mantiene el reproductor web original intacto.',
+      'También añadido el aviso de «Siguiente capítulo» en el reproductor web/móvil al acercarse a los créditos finales de un episodio.',
+      'Requiere recompilar la APK en GitHub Actions y actualizar encima en Android (vía OTA o instalador, sin desinstalar).',
+    ],
+  },
+  {
+    version: '1.0.22.1',
+    versionCode: 21,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Carrusel «A continuación» en créditos finales de películas activado automáticamente en Fire TV (sin recompilar APK)',
+    highlights: [
+      'Ahora, cuando una película no tiene marca exacta de créditos finales en la base externa, La App calcula automáticamente el inicio de los créditos (últimos 3 a 5 minutos) y lo envía al reproductor nativo del Fire TV para que aparezca la franja «A continuación · Películas similares / Siguiente en la saga».',
+      'Garantizado el listado de películas recomendadas desde el primer segundo con respaldo instantáneo del catálogo local antes y durante la consulta de similares en vivo.',
+      'Actualización 100% Web: solo pulsa Publicar sin volver a compilar el APK.',
+    ],
+  },
+  {
     version: '1.0.22',
     versionCode: 21,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Reproductor Nativo Fire TV actualizado al nuevo formato de El Sitio (cero franja negra + menú de calidad) y Trakt directo en Android',
-    isCurrent: true,
     highlights: [
       'Reproductor nativo Media3 ExoPlayer del Fire TV Stick actualizado para soportar el nuevo formato de transmisión de El Sitio (/plp/ con limpieza automática de encabezados de imagen y /pla/ adaptativo) más videos directos: elimina la pantalla negra inferior y recupera el menú completo de Ajustes (calidad, velocidad, Audio+, relación de aspecto y subtítulos).',
       'Corregido un filtro interno que ignoraba enlaces si la ruta contenía las letras «sub» (frecuente en anime y rutas dinámicas).',

@@ -3015,8 +3015,10 @@ class NativeTvPlayerOverlay(
         // 3. Movies: Auto-trigger "A continuación · Películas similares" during end credits
         if (!isSeriesContent && endCreditMovies.isNotEmpty() && durMs >= 300_000L) {
             val remainingMs = durMs - realPosMs
+            val progressRatio = realPosMs.toDouble() / durMs.toDouble()
             val atCredits = (creditsStartSec > 180 && realPosSec >= creditsStartSec) ||
-                (remainingMs in 1L..90_000L)
+                (remainingMs in 1L..210_000L) ||
+                (durMs >= 1_200_000L && progressRatio >= 0.95)
             if (
                 atCredits &&
                 !endCreditsDismissedForCurrent &&
@@ -3027,7 +3029,7 @@ class NativeTvPlayerOverlay(
                 player.isPlaying
             ) {
                 showEndCreditsPanel()
-            } else if (isEndCreditsVisible && !atCredits && remainingMs > 120_000L) {
+            } else if (isEndCreditsVisible && !atCredits && remainingMs > 240_000L) {
                 hideEndCreditsPanel(markDismissed = false)
             }
         }

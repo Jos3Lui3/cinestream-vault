@@ -1117,6 +1117,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     creditsStartSec: number | null;
   }>({ intro: null, creditsStartSec: null });
   const [introDismissedForKey, setIntroDismissedForKey] = useState<string>('');
+  const [nextEpisodeDismissedForKey, setNextEpisodeDismissedForKey] = useState<string>('');
   const [endCreditsDismissed, setEndCreditsDismissed] = useState<boolean>(false);
   const [endCreditsMovies, setEndCreditsMovies] = useState<
     Array<{ media: MediaItem; badge?: string }>
@@ -1125,12 +1126,30 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   const currentPlaybackKey = `${item.imdbId}|${season}|${episode}`;
 
+  const [liveReportedDurationSec, setLiveReportedDurationSec] = useState<number>(0);
+
+  // When a movie has no explicit TheIntroDB credits timestamp, estimate end-credits start (last 5%, clamped to 3-5 min)
+  // once real player duration is known so Fire TV APK v1.0.22 triggers "A continuación" right as credits roll!
+  useEffect(() => {
+    if (!isTvMode || item.type !== 'movie') return;
+    if (skipMarkers.creditsStartSec !== null && skipMarkers.creditsStartSec > 180) return;
+    if (liveReportedDurationSec < 1200) return;
+    const creditsOffset = Math.min(300, Math.max(180, Math.round(liveReportedDurationSec * 0.05)));
+    const estimatedCreditsStart = Math.max(181, liveReportedDurationSec - creditsOffset);
+    window.CineStreamNative?.setTvSkipSegments?.(
+      skipMarkers.intro?.startSec ?? -1,
+      skipMarkers.intro?.endSec ?? -1,
+      estimatedCreditsStart
+    );
+  }, [isTvMode, item.type, liveReportedDurationSec, skipMarkers.intro, skipMarkers.creditsStartSec]);
+
   useEffect(() => {
     setEndCreditsDismissed(false);
+    setLiveReportedDurationSec(0);
     let cancelled = false;
 
     const loadSkipSegments = async () => {
-      const isAnimeTitle = itemGenresRef.current.some(g =>
+      const isAnimeTitle = (itemGenresRef.current || []).some(g =>
         /anime|animaci|animation/i.test(g)
       );
       const cacheKey = `skip_v1:${item.imdbId}:${item.type}:${season}:${episode}`;
@@ -1270,9 +1289,43 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       }
     };
 
-    // Publish saga matches immediately, then enrich with live IMDb similars
-    if (seeded.length > 0) {
-      publishEndCreditsList(seeded);
+    const appendLocalCatalogFallbacks = (
+      base: Array<{ media: MediaItem; badge?: string }>,
+      usedIds: Set<string>
+    ): Array<{ media: MediaItem; badge?: string }> => {
+      const next = [...base];
+      const latestCatalog = catalogRef.current || [];
+      if (next.length >= 6 || latestCatalog.length === 0) return next;
+      const curGenres = new Set((itemGenresRef.current || []).map(g => g.toLowerCase()));
+      // First pass: same-genre movies
+      for (const cand of latestCatalog) {
+        if (cand.type !== 'movie') continue;
+        const cid = cand.imdbId.toLowerCase();
+        if (usedIds.has(cid)) continue;
+        if ((cand.genres || []).some(g => curGenres.has(g.toLowerCase()))) {
+          usedIds.add(cid);
+          next.push({ media: cand });
+        }
+        if (next.length >= 6) break;
+      }
+      // Second pass: top-rated movies from catalog so Fire TV end-credits carousel is never empty
+      if (next.length < 4) {
+        for (const cand of latestCatalog) {
+          if (cand.type !== 'movie') continue;
+          const cid = cand.imdbId.toLowerCase();
+          if (usedIds.has(cid)) continue;
+          usedIds.add(cid);
+          next.push({ media: cand });
+          if (next.length >= 6) break;
+        }
+      }
+      return next;
+    };
+
+    // Publish saga + local catalog matches immediately so Native ExoPlayer always has movies ready on ms 0
+    const initialList = appendLocalCatalogFallbacks(seeded, new Set(seen));
+    if (initialList.length > 0) {
+      publishEndCreditsList(initialList);
     }
 
     const loadLiveSimilars = async () => {
@@ -1280,8 +1333,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         const params = new URLSearchParams({
           imdbId: item.imdbId,
           type: 'movie',
-          genres: itemGenresRef.current.join(','),
-          year: item.year.slice(0, 4),
+          genres: (itemGenresRef.current || []).join(','),
+          year: String(item.year || '').slice(0, 4),
           offset: '0',
           limit: '10'
         });
@@ -1289,6 +1342,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { items?: MediaItem[] };
         if (cancelled) return;
+        const liveSeen = new Set(seen);
         const merged = [...seeded];
         const liveItems = Array.isArray(data.items) ? data.items : [];
         if (liveItems.length > 0 && onRegisterCatalogItemsRef.current) {
@@ -1296,30 +1350,18 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         }
         for (const cand of liveItems) {
           const cid = cand.imdbId.toLowerCase();
-          if (!seen.has(cid)) {
-            seen.add(cid);
+          if (!liveSeen.has(cid)) {
+            liveSeen.add(cid);
             merged.push({ media: cand });
           }
           if (merged.length >= 6) break;
         }
-        // Local catalog fallback if API returned few items
-        const latestCatalog = catalogRef.current;
-        if (merged.length < 4 && latestCatalog && latestCatalog.length > 0) {
-          const curGenres = new Set(itemGenresRef.current.map(g => g.toLowerCase()));
-          for (const cand of latestCatalog) {
-            if (cand.type !== 'movie') continue;
-            const cid = cand.imdbId.toLowerCase();
-            if (seen.has(cid)) continue;
-            if (cand.genres.some(g => curGenres.has(g.toLowerCase()))) {
-              seen.add(cid);
-              merged.push({ media: cand });
-            }
-            if (merged.length >= 6) break;
-          }
+        const finalMerged = appendLocalCatalogFallbacks(merged, liveSeen);
+        if (finalMerged.length > 0) {
+          publishEndCreditsList(finalMerged);
         }
-        publishEndCreditsList(merged);
       } catch {
-        // Keep seeded list
+        // Keep initialList already published to Fire TV / Web
       }
     };
 
@@ -1351,8 +1393,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         latestElapsedSecRef.current = cur;
         setElapsedSeconds(prev => (prev === cur ? prev : cur));
       }
-      if (dur > 60 && dur !== durationSeconds) {
-        setDurationSeconds(dur);
+      if (dur > 60) {
+        if (dur !== durationSeconds) {
+          setDurationSeconds(dur);
+        }
+        setLiveReportedDurationSec(prev => (Math.abs(prev - dur) >= 15 ? dur : prev));
       }
       const nextStatus = playing ? 'playing' : 'paused';
       setLivePlayerStatus(prev => (prev === nextStatus ? prev : nextStatus));
@@ -1479,6 +1524,190 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       window.removeEventListener('cinestream:native-player-fallback', onNativeFallback);
       window.removeEventListener('message', onVttMessage);
     };
+  }, [isTvMode]);
+
+  // Compute exact next episode target for Series/Anime (used by both Web/Mobile banner & Android Mobile fullscreen overlay)
+  const nextEpisodePreview: { season: number; episode: number; title: string } | null = (() => {
+    if (item.type !== 'series') return null;
+    const nextEpNum = episode + 1;
+    const maxEpInSeason = currentSeasonEpisodes.length || 10;
+    if (nextEpNum <= maxEpInSeason) {
+      const found = currentSeasonEpisodes.find(e => e.episode === nextEpNum);
+      return {
+        season,
+        episode: nextEpNum,
+        title: found?.title || `Episodio ${nextEpNum}`
+      };
+    }
+    const currentSeasonIdx = availableSeasons.indexOf(season);
+    if (currentSeasonIdx >= 0 && currentSeasonIdx + 1 < availableSeasons.length) {
+      const nextSeason = availableSeasons[currentSeasonIdx + 1];
+      const nextSeasonEps = liveSeasonsMap?.[nextSeason];
+      const firstEp = Array.isArray(nextSeasonEps)
+        ? nextSeasonEps.find(e => e.episode === 1) || nextSeasonEps[0]
+        : undefined;
+      return {
+        season: nextSeason,
+        episode: firstEp?.episode || 1,
+        title: firstEp?.title || 'Episodio 1'
+      };
+    }
+    return null;
+  })();
+
+  const showMobileIntroPrompt =
+    !isTvMode &&
+    Boolean(skipMarkers.intro) &&
+    introDismissedForKey !== currentPlaybackKey &&
+    elapsedSeconds >= (skipMarkers.intro?.startSec ?? Infinity) &&
+    elapsedSeconds < (skipMarkers.intro?.endSec ?? 0) - 2;
+
+  const showMobileNextEpisodePrompt =
+    !isTvMode &&
+    item.type === 'series' &&
+    Boolean(nextEpisodePreview) &&
+    nextEpisodeDismissedForKey !== currentPlaybackKey &&
+    durationSeconds >= 120 &&
+    (livePlayerStatus === 'completed' ||
+      (skipMarkers.creditsStartSec !== null &&
+        skipMarkers.creditsStartSec > 120 &&
+        elapsedSeconds >= skipMarkers.creditsStartSec) ||
+      elapsedSeconds >= durationSeconds - 75 ||
+      elapsedSeconds / durationSeconds >= 0.93);
+
+  const showMobileEndCreditsPrompt =
+    !isTvMode &&
+    item.type === 'movie' &&
+    !endCreditsDismissed &&
+    endCreditsMovies.length > 0 &&
+    durationSeconds >= 300 &&
+    (livePlayerStatus === 'completed' ||
+      (skipMarkers.creditsStartSec !== null &&
+        skipMarkers.creditsStartSec > 180 &&
+        elapsedSeconds >= skipMarkers.creditsStartSec) ||
+      elapsedSeconds >= durationSeconds - 180 ||
+      elapsedSeconds / durationSeconds >= 0.93);
+
+  // Sync active mobile prompt into Android APK's native fullscreen floating card (no-op on Web/iOS/Fire TV)
+  const mobileFsPromptPayload = (() => {
+    if (isTvMode) return '';
+    if (showMobileIntroPrompt && skipMarkers.intro) {
+      return JSON.stringify({
+        type: 'intro',
+        eyebrow: '',
+        title: '',
+        cta: '⏭ Saltar Intro',
+        targetSec: Math.floor(skipMarkers.intro.endSec)
+      });
+    }
+    if (showMobileNextEpisodePrompt && nextEpisodePreview) {
+      return JSON.stringify({
+        type: 'next_episode',
+        eyebrow: 'SIGUIENTE CAPÍTULO',
+        title: `T${nextEpisodePreview.season}:E${nextEpisodePreview.episode} · ${nextEpisodePreview.title}`,
+        cta: '▶ Siguiente'
+      });
+    }
+    if (showMobileEndCreditsPrompt && endCreditsMovies.length > 0) {
+      const topPick = endCreditsMovies[0];
+      const yearShort = String(topPick.media.year || '').slice(0, 4);
+      return JSON.stringify({
+        type: 'next_movie',
+        eyebrow: topPick.badge ? topPick.badge.toUpperCase() : 'A CONTINUACIÓN · SIMILAR',
+        title: yearShort ? `${topPick.media.title} (${yearShort})` : topPick.media.title,
+        cta: '▶ Ver ahora',
+        imdbId: topPick.media.imdbId
+      });
+    }
+    return '';
+  })();
+
+  const lastMobileFsPayloadRef = useRef<string>('');
+  useEffect(() => {
+    if (isTvMode) return;
+    if (lastMobileFsPayloadRef.current === mobileFsPromptPayload) return;
+    lastMobileFsPayloadRef.current = mobileFsPromptPayload;
+    window.CineStreamNative?.setMobileFullscreenPrompt?.(mobileFsPromptPayload);
+  }, [isTvMode, mobileFsPromptPayload]);
+
+  useEffect(() => {
+    if (isTvMode) return;
+    return () => {
+      lastMobileFsPayloadRef.current = '';
+      window.CineStreamNative?.setMobileFullscreenPrompt?.('');
+    };
+  }, [isTvMode]);
+
+  const mobileFsActionHandlersRef = useRef({
+    onSkipIntro: (_targetSec: number) => {},
+    onNextEpisode: () => {},
+    onPlaySimilar: (_imdbId: string) => {},
+    onDismiss: (_promptType: string) => {}
+  });
+
+  mobileFsActionHandlersRef.current = {
+    onSkipIntro: (targetSec: number) => {
+      const target = targetSec > 0 ? targetSec : skipMarkers.intro?.endSec ?? elapsedSeconds;
+      setElapsedSeconds(target);
+      setSubClockSeconds(target);
+      sendVidSrcCommand(`seek${Math.floor(target)}`);
+      persistCurrentProgress(target);
+      setIntroDismissedForKey(currentPlaybackKey);
+    },
+    onNextEpisode: () => {
+      setNextEpisodeDismissedForKey(currentPlaybackKey);
+      handleNextEpisode();
+    },
+    onPlaySimilar: (imdbId: string) => {
+      const key = imdbId.trim().toLowerCase();
+      const target =
+        endCreditsMediaMapRef.current.get(key) ||
+        endCreditsMovies[0]?.media ||
+        (catalog || []).find(m => m.imdbId.toLowerCase() === key);
+      if (target) {
+        persistCurrentProgress();
+        if (onPlaySimilarMedia) {
+          onPlaySimilarMedia(target);
+        } else if (onSelectSimilarMedia) {
+          onSelectSimilarMedia(target);
+        }
+      }
+    },
+    onDismiss: (promptType: string) => {
+      if (promptType === 'intro') {
+        setIntroDismissedForKey(currentPlaybackKey);
+      } else if (promptType === 'next_episode') {
+        setNextEpisodeDismissedForKey(currentPlaybackKey);
+      } else if (promptType === 'next_movie') {
+        setEndCreditsDismissed(true);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (isTvMode) return;
+    const onMobileFsAction = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          action?: string;
+          targetSec?: number;
+          imdbId?: string;
+          promptType?: string;
+        }>
+      ).detail;
+      if (!detail?.action) return;
+      if (detail.action === 'skip_intro') {
+        mobileFsActionHandlersRef.current.onSkipIntro(Number(detail.targetSec || 0));
+      } else if (detail.action === 'next_episode') {
+        mobileFsActionHandlersRef.current.onNextEpisode();
+      } else if (detail.action === 'play_similar' && detail.imdbId) {
+        mobileFsActionHandlersRef.current.onPlaySimilar(String(detail.imdbId));
+      } else if (detail.action === 'dismiss' && detail.promptType) {
+        mobileFsActionHandlersRef.current.onDismiss(String(detail.promptType));
+      }
+    };
+    window.addEventListener('cinestream:mobile-fs-action', onMobileFsAction);
+    return () => window.removeEventListener('cinestream:mobile-fs-action', onMobileFsAction);
   }, [isTvMode]);
 
   // Wire physical Fire TV Stick remote media buttons (Play/Pause, Rewind, Fast-Forward) directly to Mando Directo
@@ -2335,16 +2564,43 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             </div>
           )}
 
+        {/* Web / Android Mobile Quick Next Episode Banner during Episode Credits */}
+        {showMobileNextEpisodePrompt && nextEpisodePreview && (
+          <div className="bg-amber-500/15 border border-amber-500/45 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                Siguiente capítulo
+              </p>
+              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                T{nextEpisodePreview.season}:E{nextEpisodePreview.episode} · {nextEpisodePreview.title}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setNextEpisodeDismissedForKey(currentPlaybackKey);
+                  handleNextEpisode();
+                }}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Reproducir</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setNextEpisodeDismissedForKey(currentPlaybackKey)}
+                aria-label="Ocultar aviso de siguiente capítulo"
+                className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Web / Android Mobile End-Credits "A continuación · Siguiente en la saga / Similares" Strip */}
-        {!isTvMode &&
-          item.type === 'movie' &&
-          !endCreditsDismissed &&
-          endCreditsMovies.length > 0 &&
-          durationSeconds >= 300 &&
-          ((skipMarkers.creditsStartSec !== null &&
-            elapsedSeconds >= skipMarkers.creditsStartSec) ||
-            elapsedSeconds >= durationSeconds - 90 ||
-            elapsedSeconds / durationSeconds >= 0.92) && (
+        {showMobileEndCreditsPrompt && (
             <div className="bg-[#111420] border border-amber-500/45 rounded-2xl p-4 flex flex-col gap-3 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <div>

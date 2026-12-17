@@ -8,11 +8,15 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -43,6 +47,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -59,6 +64,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var authPopupContainer: LinearLayout
     private lateinit var errorOverlay: LinearLayout
+    private var mobileFsOverlayCard: LinearLayout? = null
+    private var mobileFsEyebrowView: TextView? = null
+    private var mobileFsTitleView: TextView? = null
+    private var mobileFsActionBtn: TextView? = null
+    private var mobileFsDismissBtn: TextView? = null
+    private var activeMobileFsPromptType: String = ""
+    private var activeMobileFsTargetSec: Int = 0
+    private var activeMobileFsImdbId: String = ""
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -470,6 +483,7 @@ class MainActivity : AppCompatActivity() {
 
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            isClickable = true
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -590,6 +604,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer.addView(fullscreenContainer)
+        if (!isFireOrAndroidTv) {
+            val fsOverlay = buildMobileFullscreenPromptOverlay()
+            mobileFsOverlayCard = fsOverlay
+            rootContainer.addView(fsOverlay)
+        }
         setContentView(rootContainer)
 
         // Keep dark obsidian system bars with crisp light icons on Android 10-15+
@@ -1449,10 +1468,13 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 fullscreenContainer.visibility = View.VISIBLE
-                webView.visibility = View.GONE
+                // Keep WebView INVISIBLE (not GONE) on Android mobile/tablet so postMessage progress & React prompts
+                // stay live in real time behind the opaque black fullscreen container!
+                webView.visibility = if (isFireOrAndroidTv) View.GONE else View.INVISIBLE
                 setScreenWakeLock(true)
                 if (!isFireOrAndroidTv) {
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    refreshMobileFsOverlayVisibility()
                 }
                 enterImmersiveMode()
             }
@@ -1660,6 +1682,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun exitCustomFullscreen() {
         if (customView == null) return
+        mobileFsOverlayCard?.visibility = View.GONE
         fullscreenContainer.removeAllViews()
         fullscreenContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
@@ -1671,6 +1694,209 @@ class MainActivity : AppCompatActivity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             exitImmersiveMode()
             ViewCompat.requestApplyInsets(rootContainer)
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+    }
+
+    private fun buildMobileFullscreenPromptOverlay(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            isClickable = true
+            elevation = dp(12).toFloat()
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(236, 11, 14, 23))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.argb(180, 245, 158, 11))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = dp(20)
+                bottomMargin = dp(76)
+            }
+        }
+
+        val eyebrow = TextView(this).apply {
+            setTextColor(Color.parseColor("#FBBF24"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        mobileFsEyebrowView = eyebrow
+
+        val title = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            maxWidth = dp(260)
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, dp(8))
+            visibility = View.GONE
+        }
+        mobileFsTitleView = title
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val primaryBtn = TextView(this).apply {
+            text = "Saltar Intro"
+            setTextColor(Color.parseColor("#090A0F"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { handleMobileFsPrimaryAction() }
+        }
+        mobileFsActionBtn = primaryBtn
+
+        val dismissBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(190, 30, 41, 59))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(70, 255, 255, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener { handleMobileFsDismiss() }
+        }
+        mobileFsDismissBtn = dismissBtn
+
+        actionsRow.addView(primaryBtn)
+        actionsRow.addView(dismissBtn)
+
+        card.addView(eyebrow)
+        card.addView(title)
+        card.addView(actionsRow)
+        return card
+    }
+
+    private fun refreshMobileFsOverlayVisibility() {
+        val card = mobileFsOverlayCard ?: return
+        if (!isFireOrAndroidTv && customView != null && activeMobileFsPromptType.isNotEmpty()) {
+            card.visibility = View.VISIBLE
+            card.bringToFront()
+        } else {
+            card.visibility = View.GONE
+        }
+    }
+
+    private fun updateMobileFsPromptFromJson(promptJson: String) {
+        if (isFireOrAndroidTv) return
+        val trimmed = promptJson.trim()
+        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "{}") {
+            activeMobileFsPromptType = ""
+            activeMobileFsTargetSec = 0
+            activeMobileFsImdbId = ""
+            refreshMobileFsOverlayVisibility()
+            return
+        }
+        try {
+            val obj = JSONObject(trimmed)
+            val type = obj.optString("type", "").trim()
+            if (type.isEmpty()) {
+                activeMobileFsPromptType = ""
+                refreshMobileFsOverlayVisibility()
+                return
+            }
+            val eyebrow = obj.optString("eyebrow", "").trim()
+            val title = obj.optString("title", "").trim()
+            val cta = obj.optString("cta", "").trim()
+            activeMobileFsPromptType = type
+            activeMobileFsTargetSec = obj.optInt("targetSec", 0)
+            activeMobileFsImdbId = obj.optString("imdbId", "").trim()
+
+            mobileFsEyebrowView?.apply {
+                text = eyebrow
+                visibility = if (eyebrow.isNotEmpty()) View.VISIBLE else View.GONE
+            }
+            mobileFsTitleView?.apply {
+                text = title
+                visibility = if (title.isNotEmpty()) View.VISIBLE else View.GONE
+            }
+            mobileFsActionBtn?.text = when {
+                cta.isNotEmpty() -> cta
+                type == "intro" -> "⏭ Saltar Intro"
+                type == "next_episode" -> "▶ Siguiente capítulo"
+                else -> "▶ Ver ahora"
+            }
+            refreshMobileFsOverlayVisibility()
+        } catch (_: Exception) {
+            activeMobileFsPromptType = ""
+            refreshMobileFsOverlayVisibility()
+        }
+    }
+
+    private fun handleMobileFsPrimaryAction() {
+        val type = activeMobileFsPromptType
+        val targetSec = activeMobileFsTargetSec
+        val safeImdb = activeMobileFsImdbId.replace("'", "").replace("\"", "").trim()
+        activeMobileFsPromptType = ""
+        mobileFsOverlayCard?.visibility = View.GONE
+
+        when (type) {
+            "intro" -> {
+                // Keep fullscreen open and jump past intro right inside the player!
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cinestream:mobile-fs-action', { detail: { action: 'skip_intro', targetSec: $targetSec } }));",
+                    null
+                )
+            }
+            "next_episode" -> {
+                exitCustomFullscreen()
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cinestream:mobile-fs-action', { detail: { action: 'next_episode' } }));",
+                    null
+                )
+            }
+            "next_movie" -> {
+                exitCustomFullscreen()
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cinestream:mobile-fs-action', { detail: { action: 'play_similar', imdbId: '$safeImdb' } }));",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun handleMobileFsDismiss() {
+        val type = activeMobileFsPromptType.replace("'", "").replace("\"", "").trim()
+        activeMobileFsPromptType = ""
+        mobileFsOverlayCard?.visibility = View.GONE
+        if (type.isNotEmpty()) {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('cinestream:mobile-fs-action', { detail: { action: 'dismiss', promptType: '$type' } }));",
+                null
+            )
         }
     }
 
@@ -2107,6 +2333,15 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setTvEndCreditsSimilars(similarsJson: String) {
             nativeTvPlayer?.setEndCreditsSimilars(similarsJson)
+        }
+
+        @JavascriptInterface
+        fun setMobileFullscreenPrompt(promptJson: String) {
+            if (isFireOrAndroidTv) return
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                updateMobileFsPromptFromJson(promptJson)
+            }
         }
 
         @JavascriptInterface
