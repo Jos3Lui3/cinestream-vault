@@ -10,12 +10,40 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.24',
+    versionCode: 23,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Selector rápido de versiones de subtítulos en vivo en Fire TV Stick (y cambio en 1 toque en Android/Web)',
+    isCurrent: true,
+    highlights: [
+      'En Fire TV Stick, al pulsar «CC» en la barra del reproductor nativo se abre directo «Versión subtítulo» para cambiar en vivo entre la pista de El Sitio y hasta 10 versiones distintas en español de OpenSubtitles (WEB-DL, BluRay, Exacta, etc.) sin cortar el video ni perder el segundo actual.',
+      'Cada cambio de pista reinicia automáticamente el desfase a 0.0s, guarda en memoria las versiones ya probadas para volver al instante y limpia líneas promocionales (osdb.link / OpenSubtitles).',
+      'En Android móvil y Web, las pistas en español del panel de subtítulos ahora incluyen botón «Usar ahora» para aplicarlas al reproductor en un solo toque.',
+      'Requiere recompilar el APK en GitHub Actions y actualizar encima en el Fire TV Stick (vía OTA o instalador, sin desinstalar) para tener el selector dentro del reproductor nativo.',
+    ],
+  },
+  {
+    version: '1.0.23.1',
+    versionCode: 22,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Ruleta «¿Qué vemos hoy?» depurada al completo: catálogo real ampliado, filtros precisos y botones fijos siempre visibles',
+    highlights: [
+      'Corregido el congelamiento en «Girando la ruleta de cine...» en Web, Android y Fire TV: los temporizadores del giro ya no se cortan y el carrusel de fondo queda en pausa mientras eliges.',
+      'Ampliado «Todo el catálogo» en la ruleta con cientos de películas y series reales del catálogo en vivo (en lugar de solo las 41 fichas iniciales), manteniendo respeto automático al Modo Infantil.',
+      'Reparados todos los filtros: «Cortas (< 108m)» ya no mete series largas (solo películas ≤108 min y episodios cortos ≤38 min), normalización de acentos en géneros, ambientes claramente diferenciados, «Ocultar vistos» exacto y botón «Limpiar filtros».',
+      'Botones de Reproducir, Ver ficha y Girar otra vez fijos en la barra inferior para que nunca queden ocultos en móviles, y al pulsar Atrás desde la ficha o el reproductor regresas directo a la ruleta.',
+      'Menú lateral en Fire TV Stick ahora se desplaza suavemente al bajar o subir con el control remoto (con flechitas guía) para que «¿Qué vemos hoy?» y los botones inferiores siempre sean visibles.',
+      'Actualización 100% Web: solo pulsa Publicar sin volver a compilar el APK.',
+    ],
+  },
+  {
     version: '1.0.23',
     versionCode: 22,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Avisos flotantes dentro de pantalla completa en Android móvil (Saltar Intro, Siguiente capítulo y A continuación)',
-    isCurrent: true,
     highlights: [
       'En teléfonos y tablets Android, ahora aparecen tarjetas flotantes discretas directamente sobre el video en pantalla completa (sin tener que dar Atrás ni salir del reproductor) para «Saltar Intro», «Siguiente capítulo» en series y «A continuación» en películas.',
       'Cada tarjeta flotante incluye botón de cierre rápido (✕), se ubica en la esquina inferior derecha sin tapar los controles ni gestos táctiles de El Sitio y mantiene el reproductor web original intacto.',

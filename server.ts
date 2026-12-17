@@ -1331,16 +1331,24 @@ async function startServer() {
       const formatOsList = (
         list: Awaited<ReturnType<typeof fetchOpenSubtitlesLang>>,
         langLabel: string,
-        langCode: string
+        langCode: string,
+        maxCount: number
       ) => {
+        const seenKeys = new Set<string>();
         return list
-          .filter(s => s.SubDownloadLink && (s.SubFormat === 'srt' || !s.SubFormat))
+          .filter(s => {
+            if (!s.SubDownloadLink || (s.SubFormat && s.SubFormat !== 'srt')) return false;
+            const dedupKey = (s.SubFileName || s.SubDownloadLink).trim().toLowerCase();
+            if (seenKeys.has(dedupKey)) return false;
+            seenKeys.add(dedupKey);
+            return true;
+          })
           .map(s => {
             const { score, isExactMatch } = scoreSubtitle(s);
             return { raw: s, score, isExactMatch };
           })
           .sort((a, b) => b.score - a.score)
-          .slice(0, 6)
+          .slice(0, maxCount)
           .map((entry, idx) => {
             const s = entry.raw;
             const dlCount = Number(s.SubDownloadsCnt) || 0;
@@ -1358,8 +1366,8 @@ async function startServer() {
           });
       };
 
-      results.push(...formatOsList(spaSubs, 'Español (OpenSubtitles)', 'es'));
-      results.push(...formatOsList(engSubs, 'Inglés (Para Traducir con IA)', 'en'));
+      results.push(...formatOsList(spaSubs, 'Español (OpenSubtitles)', 'es', 10));
+      results.push(...formatOsList(engSubs, 'Inglés (Para Traducir con IA)', 'en', 6));
     }
 
     // Always keep instant fallback tracks at the bottom so offline/unlisted titles work too
@@ -1459,10 +1467,12 @@ async function startServer() {
         text = decodedBuffer.toString('latin1');
       }
 
-      // Remove BOM and OpenSubtitles promotional watermarks
+      // Remove BOM and OpenSubtitles / osdb.link promotional watermarks
       text = text
         .replace(/^\uFEFF/, '')
-        .replace(/^.*opensubtitles\.org.*$/gim, '')
+        .replace(/^.*opensubtitles\.(org|com).*$/gim, '')
+        .replace(/^.*osdb\.link.*$/gim, '')
+        .replace(/^.*watch online movies and series for free.*$/gim, '')
         .replace(/^.*subdivx\.com.*$/gim, '');
 
       res.json({ srtContent: text });
@@ -4323,6 +4333,119 @@ async function startServer() {
       });
     } catch {
       res.json({ items: [], totalAvailable: 0, nextOffset: offset, hasMore: false });
+    }
+  });
+
+  // 6B-bis. Full Live Roulette Pool (aggregates hundreds of real movies & series across top, recent, and all moods)
+  const ROULETTE_POOL_TTL_MS = 20 * 60 * 1000;
+  let roulettePoolCache: { expiresAt: number; items: LiveCatalogItem[] } | null = null;
+  let roulettePoolInflight: Promise<LiveCatalogItem[]> | null = null;
+
+  async function buildFullRoulettePool(): Promise<LiveCatalogItem[]> {
+    const base = 'https://v3-cinemeta.strem.io/catalog';
+    const currentYear = Math.min(new Date().getFullYear(), 2026);
+
+    const sources: Array<Promise<LiveCatalogItem[]>> = [
+      // Deep Top Movies & Top Series (multiple pages)
+      fetchCinemetaListSafe(`${base}/movie/top.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/movie/top/skip=100.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/movie/top/skip=200.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/series/top/skip=100.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/series/top/skip=200.json`, 'series'),
+      // Major Mood Genres (Movies & Series) so every mood filter has 100+ real matches
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Action.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top/genre=Action.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Comedy.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top/genre=Comedy.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Animation.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top/genre=Animation.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Thriller.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Sci-Fi.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Horror.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top/genre=Mystery.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/movie/top/genre=Drama.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/top/genre=Drama.json`, 'series'),
+      // Recent Releases (current & previous year)
+      fetchCinemetaListSafe(`${base}/movie/year/genre=${currentYear}.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/year/genre=${currentYear}.json`, 'series'),
+      fetchCinemetaListSafe(`${base}/movie/year/genre=${currentYear - 1}.json`, 'movie'),
+      fetchCinemetaListSafe(`${base}/series/year/genre=${currentYear - 1}.json`, 'series')
+    ];
+
+    const results = await Promise.all(sources);
+
+    const byId = new Map<string, LiveCatalogItem>();
+    const absorb = (list: LiveCatalogItem[]) => {
+      for (const item of list) {
+        if (!item?.imdbId || !item?.title) continue;
+        const key = item.imdbId.toLowerCase();
+        const prev = byId.get(key);
+        if (!prev) {
+          byId.set(key, item);
+        } else {
+          // Prefer entry with a real numeric rating or richer genres/runtime
+          const prevHasRating = Number.isFinite(parseFloat(prev.imdbRating));
+          const nextHasRating = Number.isFinite(parseFloat(item.imdbRating));
+          if (!prevHasRating && nextHasRating) {
+            byId.set(key, item);
+          }
+        }
+      }
+    };
+
+    for (const list of results) {
+      absorb(list);
+    }
+
+    // Also include anything already warm in globalFeedCache & platformPoolCache
+    for (const bucket of globalFeedCache.values()) {
+      if (bucket?.items?.length) absorb(bucket.items);
+    }
+    for (const pool of platformPoolCache.values()) {
+      if (pool?.movies?.length) absorb(pool.movies);
+      if (pool?.series?.length) absorb(pool.series);
+    }
+
+    return Array.from(byId.values());
+  }
+
+  app.get('/api/catalog/roulette-pool', async (_req: Request, res: Response) => {
+    try {
+      if (roulettePoolCache && roulettePoolCache.expiresAt > Date.now() && roulettePoolCache.items.length > 0) {
+        res.json({
+          items: roulettePoolCache.items,
+          totalAvailable: roulettePoolCache.items.length,
+          cached: true
+        });
+        return;
+      }
+
+      if (!roulettePoolInflight) {
+        roulettePoolInflight = buildFullRoulettePool().finally(() => {
+          roulettePoolInflight = null;
+        });
+      }
+
+      const items = await roulettePoolInflight;
+      if (items.length > 0) {
+        roulettePoolCache = {
+          expiresAt: Date.now() + ROULETTE_POOL_TTL_MS,
+          items
+        };
+      }
+
+      res.json({
+        items,
+        totalAvailable: items.length,
+        cached: false
+      });
+    } catch {
+      res.json({
+        items: roulettePoolCache?.items || [],
+        totalAvailable: roulettePoolCache?.items.length || 0,
+        cached: false
+      });
     }
   });
 

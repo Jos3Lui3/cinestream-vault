@@ -84,6 +84,8 @@ interface RemoteSubtitleResult {
   language: string;
   langCode: string;
   source: string;
+  releaseMatch?: boolean;
+  downloads?: number;
   srtContent?: string;
   downloadUrl?: string;
 }
@@ -706,7 +708,10 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     return undefined;
   };
 
-  const handleLoadRemoteSubtitle = async (sub: RemoteSubtitleResult) => {
+  const handleLoadRemoteSubtitle = async (
+    sub: RemoteSubtitleResult,
+    autoInjectNow = false
+  ) => {
     setSubErrorMsg(null);
     setSubStatusMsg(null);
     setIsLoadingSubTrack(true);
@@ -739,6 +744,17 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       };
       setActiveSubTrack(newTrack);
       setSubClockSeconds(elapsedSeconds > 0 ? elapsedSeconds : cues[0]?.startSeconds || 0);
+
+      if (autoInjectNow) {
+        const hostedUrl = await hostTrackForNativeVidSrcPlayer(newTrack, true);
+        if (hostedUrl) {
+          setSubStatusMsg(
+            `Subtítulo «${sub.label}» aplicado al reproductor (${cues.length} líneas). Si sigue desfasado, prueba otra versión de la lista.`
+          );
+          return;
+        }
+      }
+
       setSubStatusMsg(
         `Pista «${sub.label}» lista (${cues.length} líneas). Pulsa «Traducir e Inyectar en Reproductor» si está en inglés, o «Inyectar en El Sitio» para usarla directo en el reproductor nativo.`
       );
@@ -1506,6 +1522,43 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       }
     };
 
+    const onNativeSelectSubtitle = async (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string }>).detail;
+      const optionId = String(detail?.id || '').trim();
+      if (!optionId) return;
+
+      const cachedRaw = nativeSubRawCacheRef.current.get(optionId);
+      if (cachedRaw) {
+        window.CineStreamNative?.onNativeExternalSubtitleVtt?.(optionId, cachedRaw);
+        return;
+      }
+
+      const match = availableSubtitlesRef.current.find(s => s.id === optionId);
+      if (!match) {
+        window.CineStreamNative?.onNativeExternalSubtitleVtt?.(optionId, '');
+        return;
+      }
+
+      try {
+        let rawText = match.srtContent || '';
+        if (!rawText && match.downloadUrl) {
+          const res = await fetch(
+            `/api/subtitles/fetch?url=${encodeURIComponent(match.downloadUrl)}`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            rawText = String(data?.srtContent || '');
+          }
+        }
+        if (rawText.trim()) {
+          nativeSubRawCacheRef.current.set(optionId, rawText);
+        }
+        window.CineStreamNative?.onNativeExternalSubtitleVtt?.(optionId, rawText);
+      } catch {
+        window.CineStreamNative?.onNativeExternalSubtitleVtt?.(optionId, '');
+      }
+    };
+
     window.addEventListener('cinestream:native-player-started', onNativeStarted);
     window.addEventListener('cinestream:native-player-progress', onNativeProgress);
     window.addEventListener('cinestream:native-player-next-server', onNativeNextServer);
@@ -1513,6 +1566,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     window.addEventListener('cinestream:native-player-play-similar', onNativePlaySimilar);
     window.addEventListener('cinestream:native-player-closed', onNativeClosed);
     window.addEventListener('cinestream:native-player-fallback', onNativeFallback);
+    window.addEventListener('cinestream:native-select-subtitle', onNativeSelectSubtitle);
     window.addEventListener('message', onVttMessage);
     return () => {
       window.removeEventListener('cinestream:native-player-started', onNativeStarted);
@@ -1522,9 +1576,59 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       window.removeEventListener('cinestream:native-player-play-similar', onNativePlaySimilar);
       window.removeEventListener('cinestream:native-player-closed', onNativeClosed);
       window.removeEventListener('cinestream:native-player-fallback', onNativeFallback);
+      window.removeEventListener('cinestream:native-select-subtitle', onNativeSelectSubtitle);
       window.removeEventListener('message', onVttMessage);
     };
   }, [isTvMode]);
+
+  // Keep latest OpenSubtitles list in ref & push concise track options to Native Fire TV ExoPlayer
+  const availableSubtitlesRef = useRef<RemoteSubtitleResult[]>([]);
+  availableSubtitlesRef.current = availableSubtitles;
+  const nativeSubRawCacheRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    nativeSubRawCacheRef.current.clear();
+    setAvailableSubtitles([]);
+  }, [item.imdbId, season, episode]);
+
+  useEffect(() => {
+    if (!isTvMode) return;
+    const realSubs = availableSubtitles.filter(
+      s => !s.id.startsWith('builtin-') && Boolean(s.downloadUrl)
+    );
+    const esSubs = realSubs.filter(s => s.langCode === 'es').slice(0, 10);
+    const enSubs = realSubs.filter(s => s.langCode === 'en').slice(0, 2);
+
+    const detectReleaseTag = (sub: RemoteSubtitleResult): string => {
+      if (sub.releaseMatch) return '★ Exacta';
+      const lower = (sub.label || '').toLowerCase();
+      if (lower.includes('web-dl') || lower.includes('webdl')) return 'WEB-DL';
+      if (lower.includes('webrip')) return 'WEBRip';
+      if (lower.includes('bluray') || lower.includes('brrip') || lower.includes('bdrip')) return 'BluRay';
+      if (lower.includes('hdrip')) return 'HDRip';
+      if (lower.includes('hdtv')) return 'HDTV';
+      return 'OpenSub';
+    };
+
+    const nativeOptions = [
+      ...esSubs.map((s, idx) => ({
+        id: s.id,
+        label: `Esp #${idx + 1} · ${detectReleaseTag(s)}`,
+        langCode: 'es'
+      })),
+      ...enSubs.map((s, idx) => ({
+        id: s.id,
+        label: `Eng #${idx + 1} · ${detectReleaseTag(s)}`,
+        langCode: 'en'
+      }))
+    ];
+
+    try {
+      window.CineStreamNative?.setTvSubtitleOptions?.(JSON.stringify(nativeOptions));
+    } catch {
+      // Ignore bridge error on older APKs
+    }
+  }, [isTvMode, availableSubtitles]);
 
   // Compute exact next episode target for Series/Anime (used by both Web/Mobile banner & Android Mobile fullscreen overlay)
   const nextEpisodePreview: { season: number; episode: number; title: string } | null = (() => {
@@ -2909,15 +3013,21 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleLoadRemoteSubtitle(sub)}
+                        onClick={() => handleLoadRemoteSubtitle(sub, sub.langCode === 'es')}
                         disabled={isLoadingSubTrack}
                         className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                           isLoaded
                             ? 'bg-amber-500 text-slate-950'
+                            : sub.langCode === 'es'
+                            ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40'
                             : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800'
                         }`}
                       >
-                        {isLoaded ? 'Seleccionada' : 'Seleccionar'}
+                        {isLoaded
+                          ? 'Activa'
+                          : sub.langCode === 'es'
+                          ? 'Usar ahora'
+                          : 'Seleccionar'}
                       </button>
                     </div>
                   );

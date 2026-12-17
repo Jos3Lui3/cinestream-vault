@@ -599,6 +599,16 @@ class MainActivity : AppCompatActivity() {
                         ).show()
                     }
                 }
+
+                override fun onSelectSubtitleOption(optionId: String) {
+                    val quotedId = JSONObject.quote(optionId)
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('cinestream:native-select-subtitle', { detail: { id: $quotedId } }));",
+                            null
+                        )
+                    }
+                }
             })
             rootContainer.addView(nativeTvPlayer!!.container)
         }
@@ -2356,6 +2366,18 @@ class MainActivity : AppCompatActivity() {
         fun onNativeSubtitleVtt(vttText: String) {
             if (vttText.isNotBlank()) {
                 nativeTvPlayer?.updateSubtitlesFromVtt(vttText)
+            }
+        }
+
+        @JavascriptInterface
+        fun setTvSubtitleOptions(optionsJson: String) {
+            nativeTvPlayer?.setSubtitleOptions(optionsJson)
+        }
+
+        @JavascriptInterface
+        fun onNativeExternalSubtitleVtt(optionId: String, vttText: String) {
+            if (optionId.isNotBlank()) {
+                nativeTvPlayer?.applyExternalSubtitleVtt(optionId, vttText)
             }
         }
 

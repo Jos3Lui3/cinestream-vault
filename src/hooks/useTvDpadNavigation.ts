@@ -229,13 +229,17 @@ function scrollVerticallyToReveal(el: HTMLElement, centerVertically: boolean): v
     if (railScroller) {
       const sRect = railScroller.getBoundingClientRect();
       const eRect = el.getBoundingClientRect();
-      if (eRect.top < sRect.top + 12 || eRect.bottom > sRect.bottom - 12) {
+      if (eRect.top < sRect.top + 16 || eRect.bottom > sRect.bottom - 16) {
         const offsetInside = eRect.top - sRect.top + railScroller.scrollTop;
+        const maxTop = Math.max(0, railScroller.scrollHeight - railScroller.clientHeight);
         const targetTop = Math.max(
           0,
-          Math.round(offsetInside - (railScroller.clientHeight - eRect.height) / 2)
+          Math.min(maxTop, Math.round(offsetInside - (railScroller.clientHeight - eRect.height) / 2))
         );
+        const prevBehavior = railScroller.style.scrollBehavior;
+        railScroller.style.scrollBehavior = 'auto';
         railScroller.scrollTop = targetTop;
+        railScroller.style.scrollBehavior = prevBehavior;
       }
     }
     return;

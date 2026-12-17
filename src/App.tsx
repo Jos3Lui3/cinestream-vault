@@ -1619,7 +1619,7 @@ export default function App() {
 
   // Auto-advance Hero Carousel every 8 seconds when on Explore tab and no modal is open (pauses after manual navigation)
   useEffect(() => {
-    if (activeTab !== 'explore' || activePlayerItem || selectedDetailItem || isImdbModalOpen) {
+    if (activeTab !== 'explore' || activePlayerItem || selectedDetailItem || isImdbModalOpen || isRouletteOpen) {
       return;
     }
     const timer = setInterval(() => {
@@ -1627,7 +1627,7 @@ export default function App() {
       setHeroIndex(prev => (prev + 1) % Math.max(1, heroItems.length));
     }, 8000);
     return () => clearInterval(timer);
-  }, [activeTab, activePlayerItem, selectedDetailItem, isImdbModalOpen, heroItems.length]);
+  }, [activeTab, activePlayerItem, selectedDetailItem, isImdbModalOpen, isRouletteOpen, heroItems.length]);
 
   const resolveExplorerFeedCategory = useCallback((): string => {
     if (selectedGenre !== 'Todos') {
@@ -2769,9 +2769,27 @@ export default function App() {
   ).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
   // Apply optional Kids Mode content filter when active profile has Kids Mode enabled
-  const profileVisibleCatalog = activeProfile?.isKidsMode
-    ? catalog.filter(item => isItemAllowedInKidsMode(item.genres, item.contentRating))
-    : catalog;
+  const profileVisibleCatalog = useMemo(
+    () =>
+      activeProfile?.isKidsMode
+        ? catalog.filter(item => isItemAllowedInKidsMode(item.genres, item.contentRating))
+        : catalog,
+    [activeProfile?.isKidsMode, catalog]
+  );
+
+  // Memoized Set of already-watched IMDb IDs (history + completed progress) for Roulette filter stability
+  const watchedImdbIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const h of watchHistory) {
+      if (h?.imdbId) set.add(h.imdbId.toLowerCase());
+    }
+    for (const entry of Object.values(account.watchProgress || {}) as WatchProgressEntry[]) {
+      if (entry?.imdbId && (entry.progressPercent || 0) >= 85) {
+        set.add(entry.imdbId.toLowerCase());
+      }
+    }
+    return set;
+  }, [watchHistory, account.watchProgress]);
 
   // Base catalog filtered by selected streaming service (if user tapped Netflix / Disney+ / Prime Video / Max / Apple TV+)
   const serviceFilteredCatalog =
@@ -4754,7 +4772,8 @@ export default function App() {
         <WhatToWatchModal
           catalog={profileVisibleCatalog}
           customLists={account.customLists}
-          watchedIds={new Set(watchHistory.map(h => h.imdbId))}
+          watchedIds={watchedImdbIds}
+          isKidsMode={Boolean(activeProfile?.isKidsMode)}
           onClose={() => setIsRouletteOpen(false)}
           onPlayMedia={item => setActivePlayerItem({ item })}
           onSelectMediaDetail={item => setSelectedDetailItem(item)}

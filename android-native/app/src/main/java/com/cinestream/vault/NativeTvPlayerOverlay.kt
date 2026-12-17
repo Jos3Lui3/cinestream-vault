@@ -85,12 +85,19 @@ class NativeTvPlayerOverlay(
         fun onRequestClosePlayer(finalSeconds: Int, durationSeconds: Int)
         fun onPlaybackWakeLockChanged(keepScreenOn: Boolean)
         fun onFallbackToWebView(reason: String)
+        fun onSelectSubtitleOption(optionId: String)
     }
 
     data class SubtitleCue(
         val startMs: Long,
         val endMs: Long,
         val text: String
+    )
+
+    private data class SubtitleTrackOption(
+        val id: String,
+        val label: String,
+        val langCode: String
     )
 
     data class EpisodeEntry(
@@ -290,6 +297,12 @@ class NativeTvPlayerOverlay(
     private var subtitleSizeLevel: Int = prefs.getInt(PREF_SUBTITLE_SIZE, 1).coerceIn(0, 2)
     private var subtitleOffsetMs: Long = 0L
     private var subtitleCues: List<SubtitleCue> = emptyList()
+    private var elSitioSubtitleCues: List<SubtitleCue> = emptyList()
+    private var externalSubtitleOptions: List<SubtitleTrackOption> = emptyList()
+    private val cachedExternalSubCues = ConcurrentHashMap<String, List<SubtitleCue>>()
+    private var selectedSubtitleIndex: Int = 0 // 0 = El Sitio (Auto), 1..N = externalSubtitleOptions[idx - 1]
+    private var loadingSubtitleOptionId: String? = null
+    private var failedSubtitleOptionId: String? = null
 
     // Skip Intro & Exact Credits markers (TheIntroDB + AniSkip)
     private var introStartSec: Int = -1
@@ -1030,8 +1043,71 @@ class NativeTvPlayerOverlay(
         val parsed = parseWebVttOrSrt(rawVtt)
         if (parsed.isEmpty()) return
         mainHandler.post {
-            subtitleCues = parsed
+            elSitioSubtitleCues = parsed
+            // Only overwrite active cues if user is still on El Sitio (Auto), never hijack a manual OpenSubtitles track
+            if (selectedSubtitleIndex == 0) {
+                subtitleCues = parsed
+                refreshHudStyles()
+                refreshSettingsPanelStyles()
+                updateClockAndSubtitles()
+            }
+        }
+    }
+
+    fun setSubtitleOptions(optionsJson: String) {
+        val parsed = mutableListOf<SubtitleTrackOption>()
+        if (optionsJson.isNotBlank()) {
+            try {
+                val arr = JSONArray(optionsJson)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val label = obj.optString("label", "").trim()
+                    val langCode = obj.optString("langCode", "es").trim()
+                    if (id.isEmpty() || label.isEmpty()) continue
+                    parsed.add(SubtitleTrackOption(id = id, label = label, langCode = langCode))
+                }
+            } catch (_: Exception) {
+            }
+        }
+        mainHandler.post {
+            val prevSelectedId = externalSubtitleOptions.getOrNull(selectedSubtitleIndex - 1)?.id
+            externalSubtitleOptions = parsed.take(12)
+            if (prevSelectedId != null) {
+                val newIdx = externalSubtitleOptions.indexOfFirst { it.id == prevSelectedId }
+                selectedSubtitleIndex = if (newIdx >= 0) newIdx + 1 else 0
+                if (selectedSubtitleIndex == 0) {
+                    subtitleCues = elSitioSubtitleCues
+                    loadingSubtitleOptionId = null
+                    failedSubtitleOptionId = null
+                }
+            } else {
+                selectedSubtitleIndex = selectedSubtitleIndex.coerceIn(0, externalSubtitleOptions.size)
+            }
             refreshHudStyles()
+            refreshSettingsPanelStyles()
+        }
+    }
+
+    fun applyExternalSubtitleVtt(optionId: String, rawVtt: String) {
+        val parsed = if (rawVtt.isNotBlank()) parseWebVttOrSrt(rawVtt) else emptyList()
+        if (parsed.isNotEmpty()) {
+            cachedExternalSubCues[optionId] = parsed
+        }
+        mainHandler.post {
+            val currentSelected = externalSubtitleOptions.getOrNull(selectedSubtitleIndex - 1)
+            if (currentSelected?.id != optionId) return@post
+            loadingSubtitleOptionId = null
+            if (parsed.isNotEmpty()) {
+                failedSubtitleOptionId = null
+                subtitleCues = parsed
+                subtitleOffsetMs = 0L
+                subtitlesEnabled = true
+            } else {
+                failedSubtitleOptionId = optionId
+            }
+            refreshHudStyles()
+            refreshSettingsPanelStyles()
             updateClockAndSubtitles()
         }
     }
@@ -1409,6 +1485,11 @@ class NativeTvPlayerOverlay(
             releasePlayerOnly()
             if (clearSubtitles) {
                 subtitleCues = emptyList()
+                elSitioSubtitleCues = emptyList()
+                selectedSubtitleIndex = 0
+                loadingSubtitleOptionId = null
+                failedSubtitleOptionId = null
+                cachedExternalSubCues.clear()
             }
             subtitleView.visibility = View.GONE
             loadingOverlay.visibility = View.GONE
@@ -1745,6 +1826,7 @@ class NativeTvPlayerOverlay(
             "sleep_timer" to "Temporizador dormir",
             "still_watching" to "¿Sigues viendo?",
             "subs_toggle" to "Subtítulos",
+            "subs_track" to "Versión subtítulo",
             "subs_size" to "Tamaño subtítulos",
             "subs_sync" to "Desfase subtítulos"
         )
@@ -1786,7 +1868,7 @@ class NativeTvPlayerOverlay(
         refreshSettingsPanelStyles()
     }
 
-    private fun openSettingsPanel() {
+    private fun openSettingsPanel(initialRowId: String? = null) {
         isSettingsOpen = true
         isDrawerOpen = false
         episodesDrawer.visibility = View.GONE
@@ -1796,6 +1878,12 @@ class NativeTvPlayerOverlay(
         mainHandler.removeCallbacks(hideHudRunnable)
         hudOverlay.visibility = View.GONE
         isHudVisible = false
+        if (initialRowId != null) {
+            val idx = settingsRows.indexOfFirst { it.id == initialRowId }
+            if (idx >= 0) {
+                focusedSettingsIndex = idx
+            }
+        }
         focusedSettingsIndex = focusedSettingsIndex.coerceIn(0, (settingsRows.size - 1).coerceAtLeast(0))
         refreshSettingsPanelStyles()
         settingsPanel.visibility = View.VISIBLE
@@ -1909,6 +1997,38 @@ class NativeTvPlayerOverlay(
                 subtitlesEnabled = !subtitlesEnabled
                 updateClockAndSubtitles()
             }
+            "subs_track" -> {
+                val totalOptions = 1 + externalSubtitleOptions.size
+                if (totalOptions > 1) {
+                    selectedSubtitleIndex = (selectedSubtitleIndex + delta + totalOptions) % totalOptions
+                    if (selectedSubtitleIndex == 0) {
+                        loadingSubtitleOptionId = null
+                        failedSubtitleOptionId = null
+                        subtitleCues = elSitioSubtitleCues
+                        subtitleOffsetMs = 0L
+                        subtitlesEnabled = true
+                        updateClockAndSubtitles()
+                    } else {
+                        val opt = externalSubtitleOptions.getOrNull(selectedSubtitleIndex - 1)
+                        if (opt != null) {
+                            val cached = cachedExternalSubCues[opt.id]
+                            if (cached != null && cached.isNotEmpty()) {
+                                loadingSubtitleOptionId = null
+                                failedSubtitleOptionId = null
+                                subtitleCues = cached
+                                subtitleOffsetMs = 0L
+                                subtitlesEnabled = true
+                                updateClockAndSubtitles()
+                            } else {
+                                loadingSubtitleOptionId = opt.id
+                                failedSubtitleOptionId = null
+                                subtitlesEnabled = true
+                                callbacks.onSelectSubtitleOption(opt.id)
+                            }
+                        }
+                    }
+                }
+            }
             "subs_size" -> {
                 subtitleSizeLevel = (subtitleSizeLevel + delta + SUBTITLE_SIZE_SP.size) % SUBTITLE_SIZE_SP.size
                 prefs.edit().putInt(PREF_SUBTITLE_SIZE, subtitleSizeLevel).apply()
@@ -1969,6 +2089,24 @@ class NativeTvPlayerOverlay(
                     else -> "Desactivado"
                 }
                 "subs_toggle" -> if (subtitlesEnabled) "Activados" else "Desactivados"
+                "subs_track" -> when {
+                    selectedSubtitleIndex == 0 -> {
+                        if (externalSubtitleOptions.isNotEmpty()) {
+                            "El Sitio (${externalSubtitleOptions.size} más)"
+                        } else {
+                            "El Sitio (Auto)"
+                        }
+                    }
+                    else -> {
+                        val opt = externalSubtitleOptions.getOrNull(selectedSubtitleIndex - 1)
+                        when {
+                            opt == null -> "El Sitio (Auto)"
+                            loadingSubtitleOptionId == opt.id -> "Cargando..."
+                            failedSubtitleOptionId == opt.id -> "Error · prueba ▶"
+                            else -> opt.label
+                        }
+                    }
+                }
                 "subs_size" -> when (subtitleSizeLevel) {
                     0 -> "Normal"
                     2 -> "Gigante TV"
@@ -2794,11 +2932,8 @@ class NativeTvPlayerOverlay(
                 triggerNextEpisode()
             }
             "subs" -> {
-                subtitlesEnabled = !subtitlesEnabled
-                refreshHudStyles()
-                refreshSettingsPanelStyles()
-                updateClockAndSubtitles()
-                scheduleHudAutoHide()
+                // Open Settings panel directly on "Versión subtítulo" so changing tracks takes 1 click!
+                openSettingsPanel(initialRowId = "subs_track")
             }
             "settings" -> {
                 openSettingsPanel()
@@ -2909,7 +3044,16 @@ class NativeTvPlayerOverlay(
                 "play" -> btn.text = if (playing) "⏸ Pausar" else "▶ Reproducir"
                 "subs" -> btn.text = when {
                     !subtitlesEnabled -> "CC: Off"
-                    subtitleCues.isNotEmpty() -> "CC: Español"
+                    selectedSubtitleIndex > 0 && loadingSubtitleOptionId != null -> "CC: Cargando..."
+                    selectedSubtitleIndex > 0 -> {
+                        val shortLabel = externalSubtitleOptions
+                            .getOrNull(selectedSubtitleIndex - 1)
+                            ?.label
+                            ?.substringBefore(" ·")
+                            ?: "Alt #$selectedSubtitleIndex"
+                        "CC: $shortLabel"
+                    }
+                    subtitleCues.isNotEmpty() -> "CC: El Sitio"
                     else -> "CC: Auto"
                 }
                 "settings" -> btn.text = "⚙ Ajustes"
