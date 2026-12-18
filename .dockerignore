@@ -1,0 +1,7 @@
+node_modules
+.git
+.aistudio
+android-native
+dev-dist
+.github
+*.log

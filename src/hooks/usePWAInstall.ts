@@ -30,6 +30,7 @@ declare global {
       setTvPlayerMeta?: (title: string, startSeconds: number) => void;
       setTvSeriesData?: (isSeries: boolean, season: number, episode: number, seasonsJson: string) => void;
       setTvSkipSegments?: (introStartSec: number, introEndSec: number, creditsStartSec: number) => void;
+      setTvPostCreditsInfo?: (hasPostCredits: boolean, postCreditsStartSec: number, summary: string) => void;
       setTvEndCreditsSimilars?: (similarsJson: string) => void;
       setMobileFullscreenPrompt?: (promptJson: string) => void;
       resetNativePlayerSession?: () => void;

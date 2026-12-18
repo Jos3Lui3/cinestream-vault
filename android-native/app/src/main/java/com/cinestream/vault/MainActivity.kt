@@ -2341,6 +2341,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setTvPostCreditsInfo(hasPostCredits: Boolean, postCreditsStartSec: Int, summary: String) {
+            nativeTvPlayer?.setPostCreditsInfo(hasPostCredits, postCreditsStartSec, summary)
+        }
+
+        @JavascriptInterface
         fun setTvEndCreditsSimilars(similarsJson: String) {
             nativeTvPlayer?.setEndCreditsSimilars(similarsJson)
         }

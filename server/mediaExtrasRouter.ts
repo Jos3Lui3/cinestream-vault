@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import { resolveSkipAndPostCredits } from './skipSegmentsService.ts';
 
 export interface ExtraVideoItem {
   videoId: string;
@@ -23,6 +24,7 @@ export interface MediaExtrasPayload {
   postCredits: {
     hasMidCredits: boolean;
     hasAfterCredits: boolean;
+    startSec?: number | null;
     summary: string;
   } | null;
   awards: {
@@ -759,37 +761,47 @@ export function registerMediaExtrasRoutes(
     const titleTokens = extractTitleTokens(title);
     const yearToken = /^\d{4}$/.test(year) ? ` ${year}` : '';
 
-    // Run real public metadata & YouTube extra queries in parallel with safe timeouts
-    const [imdbRich, omdbData, aniData, makingOfVideos, interviewVideos, soundtrackVideos] =
-      await Promise.all([
-        fetchImdbRichExtras(imdbId),
-        fetchOmdbRatings(imdbId),
-        isAnimeHint && title ? fetchAniListByTitle(title) : Promise.resolve(null),
-        title
-          ? searchYouTubeExtras(
-              `${title}${yearToken} behind the scenes making of featurette`,
-              titleTokens,
-              'making_of',
-              4
-            )
-          : Promise.resolve([]),
-        title
-          ? searchYouTubeExtras(
-              `${title}${yearToken} cast director interview`,
-              titleTokens,
-              'interview',
-              4
-            )
-          : Promise.resolve([]),
-        title
-          ? searchYouTubeExtras(
-              `${title}${yearToken} official soundtrack main theme score`,
-              titleTokens,
-              'soundtrack',
-              3
-            )
-          : Promise.resolve([]),
-      ]);
+    // Run real public metadata, multi-DB post-credits & YouTube extra queries in parallel with safe timeouts
+    const [
+      imdbRich,
+      omdbData,
+      aniData,
+      multiSkipData,
+      makingOfVideos,
+      interviewVideos,
+      soundtrackVideos
+    ] = await Promise.all([
+      fetchImdbRichExtras(imdbId),
+      fetchOmdbRatings(imdbId),
+      isAnimeHint && title ? fetchAniListByTitle(title) : Promise.resolve(null),
+      type === 'movie'
+        ? resolveSkipAndPostCredits({ imdbId, type: 'movie', title }).catch(() => null)
+        : Promise.resolve(null),
+      title
+        ? searchYouTubeExtras(
+            `${title}${yearToken} behind the scenes making of featurette`,
+            titleTokens,
+            'making_of',
+            4
+          )
+        : Promise.resolve([]),
+      title
+        ? searchYouTubeExtras(
+            `${title}${yearToken} cast director interview`,
+            titleTokens,
+            'interview',
+            4
+          )
+        : Promise.resolve([]),
+      title
+        ? searchYouTubeExtras(
+            `${title}${yearToken} official soundtrack main theme score`,
+            titleTokens,
+            'soundtrack',
+            3
+          )
+        : Promise.resolve([])
+    ]);
 
     const scores: MultiScoreEntry[] = [];
     if (imdbRating && /^\d+(\.\d+)?$/.test(imdbRating)) {
@@ -831,12 +843,24 @@ export function registerMediaExtrasRoutes(
         ]
       : [];
 
+    // Prefer rich multi-DB postCredits (TheIntroDB v2 + IntroDB.app + IMDb GraphQL), falling back to IMDb HTML
+    const mergedPostCredits = multiSkipData?.postCredits
+      ? {
+          hasMidCredits:
+            multiSkipData.postCredits.hasMidCredits || Boolean(imdbRich.postCredits?.hasMidCredits),
+          hasAfterCredits:
+            multiSkipData.postCredits.hasAfterCredits || Boolean(imdbRich.postCredits?.hasAfterCredits),
+          startSec: multiSkipData.postCredits.startSec,
+          summary: multiSkipData.postCredits.summary,
+        }
+      : imdbRich.postCredits;
+
     const payload: MediaExtrasPayload = {
       imdbId,
       scores,
       certificate: imdbRich.certificate || omdbData.rated,
       parentalNotes: imdbRich.parentalNotes,
-      postCredits: imdbRich.postCredits,
+      postCredits: mergedPostCredits,
       awards,
       composer: imdbRich.composer,
       soundtrackLinks,

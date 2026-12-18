@@ -231,8 +231,11 @@ class NativeTvPlayerOverlay(
     private val progressThumb: View
     private val buttonRow: LinearLayout
 
-    // Floating "⏭ Saltar Intro (OK)" Button (TheIntroDB + AniSkip)
+    // Floating "⏭ Saltar Intro (OK)" Button (TheIntroDB v2 + IntroDB + AniSkip)
     private val skipIntroButton: TextView
+
+    // Floating "⏭ Saltar a escena post-créditos (OK)" / Stay Notice Pill for Movies
+    private val skipToPostCreditsButton: TextView
 
     // Floating "Siguiente episodio en 10s" Card for Series & Anime
     private val nextEpisodeCard: LinearLayout
@@ -304,12 +307,20 @@ class NativeTvPlayerOverlay(
     private var loadingSubtitleOptionId: String? = null
     private var failedSubtitleOptionId: String? = null
 
-    // Skip Intro & Exact Credits markers (TheIntroDB + AniSkip)
+    // Skip Intro & Exact Credits markers (TheIntroDB v2 + IntroDB + AniSkip)
     private var introStartSec: Int = -1
     private var introEndSec: Int = -1
     private var creditsStartSec: Int = -1
     private var introDismissedForCurrent: Boolean = false
     private var isSkipIntroVisible: Boolean = false
+
+    // Post-Credits scene detection & jump state (TheIntroDB v2 + IntroDB + IMDb)
+    private var hasPostCreditsScene: Boolean = false
+    private var postCreditsStartSec: Int = -1
+    private var postCreditsSummary: String = ""
+    private var postCreditsDismissedForCurrent: Boolean = false
+    private var isPostCreditsPromptVisible: Boolean = false
+    private var isPostCreditsJumpable: Boolean = false
 
     // Series metadata for native episode selector & auto-next countdown
     private var isSeriesContent: Boolean = false
@@ -645,6 +656,39 @@ class NativeTvPlayerOverlay(
         }
         container.addView(skipIntroButton)
 
+        // Floating "⏭ Saltar a escena post-créditos (OK)" / Stay Notice Pill
+        skipToPostCreditsButton = TextView(context).apply {
+            text = "⏭ Saltar a escena post-créditos  (OK)"
+            setTextColor(Color.parseColor("#090A0F"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(11), dp(20), dp(11))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(3), Color.WHITE)
+            }
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener {
+                if (isPostCreditsJumpable) {
+                    performSkipToPostCredits()
+                } else {
+                    hidePostCreditsButton(markDismissed = true)
+                }
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = dp(36)
+                bottomMargin = dp(42)
+            }
+        }
+        container.addView(skipToPostCreditsButton)
+
         // Floating Bottom-Right "Siguiente episodio en 10s" Card (Series & Anime)
         nextEpisodeCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -952,6 +996,16 @@ class NativeTvPlayerOverlay(
             introEndSec = introEnd
             creditsStartSec = creditsStart
             introDismissedForCurrent = false
+            updateClockAndSubtitles()
+        }
+    }
+
+    fun setPostCreditsInfo(hasPostCredits: Boolean, startSec: Int, summary: String) {
+        mainHandler.post {
+            hasPostCreditsScene = hasPostCredits
+            postCreditsStartSec = startSec
+            postCreditsSummary = summary.trim()
+            postCreditsDismissedForCurrent = false
             updateClockAndSubtitles()
         }
     }
@@ -1473,10 +1527,12 @@ class NativeTvPlayerOverlay(
             hideNextEpisodePrompt(markDismissed = false)
             hideEndCreditsPanel(markDismissed = false)
             hideSkipIntroButton(markDismissed = false)
+            hidePostCreditsButton(markDismissed = false)
             hideStillWatchingPrompt()
             nextEpisodeDismissedForCurrent = false
             endCreditsDismissedForCurrent = false
             introDismissedForCurrent = false
+            postCreditsDismissedForCurrent = false
             mainHandler.removeCallbacks(hideHudRunnable)
             mainHandler.removeCallbacks(tickerRunnable)
             mainHandler.removeCallbacks(progressSyncRunnable)
@@ -1490,6 +1546,9 @@ class NativeTvPlayerOverlay(
                 loadingSubtitleOptionId = null
                 failedSubtitleOptionId = null
                 cachedExternalSubCues.clear()
+                hasPostCreditsScene = false
+                postCreditsStartSec = -1
+                postCreditsSummary = ""
             }
             subtitleView.visibility = View.GONE
             loadingOverlay.visibility = View.GONE
@@ -1498,6 +1557,7 @@ class NativeTvPlayerOverlay(
             nextEpisodeCard.visibility = View.GONE
             endCreditsPanel.visibility = View.GONE
             skipIntroButton.visibility = View.GONE
+            skipToPostCreditsButton.visibility = View.GONE
             stillWatchingCard.visibility = View.GONE
             hudOverlay.visibility = View.GONE
             isHudVisible = false
@@ -1532,6 +1592,7 @@ class NativeTvPlayerOverlay(
         hideNextEpisodePrompt(markDismissed = false)
         hideEndCreditsPanel(markDismissed = false)
         hideSkipIntroButton(markDismissed = false)
+        hidePostCreditsButton(markDismissed = false)
         setHudVisible(false)
         updateStillWatchingUi()
         stillWatchingCard.visibility = View.VISIBLE
@@ -1622,11 +1683,67 @@ class NativeTvPlayerOverlay(
     }
 
     // =========================================================================
+    // POST-CREDITS JUMP / ALERT FLOATING PILL (TheIntroDB v2 + IntroDB + IMDb)
+    // =========================================================================
+
+    private fun showPostCreditsButton(jumpable: Boolean) {
+        isPostCreditsPromptVisible = true
+        isPostCreditsJumpable = jumpable
+        if (jumpable) {
+            skipToPostCreditsButton.text = "⏭ Saltar a escena post-créditos  (OK)"
+            skipToPostCreditsButton.setTextColor(Color.parseColor("#090A0F"))
+            skipToPostCreditsButton.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(3), Color.WHITE)
+            }
+        } else {
+            skipToPostCreditsButton.text = "🎬 ¡Quédate! Tiene escena post-créditos  (Atrás: ocultar)"
+            skipToPostCreditsButton.setTextColor(Color.parseColor("#FDE68A"))
+            skipToPostCreditsButton.background = GradientDrawable().apply {
+                setColor(Color.argb(235, 17, 20, 32))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(2), Color.parseColor("#F59E0B"))
+            }
+        }
+        updatePostCreditsMargin()
+        skipToPostCreditsButton.visibility = View.VISIBLE
+    }
+
+    private fun hidePostCreditsButton(markDismissed: Boolean) {
+        if (markDismissed) {
+            postCreditsDismissedForCurrent = true
+        }
+        isPostCreditsPromptVisible = false
+        isPostCreditsJumpable = false
+        skipToPostCreditsButton.visibility = View.GONE
+    }
+
+    private fun performSkipToPostCredits() {
+        val targetSec = postCreditsStartSec
+        hidePostCreditsButton(markDismissed = true)
+        if (targetSec > 180) {
+            exoPlayer?.seekTo(targetSec * 1000L)
+            updateClockAndSubtitles()
+        }
+    }
+
+    private fun updatePostCreditsMargin() {
+        val lp = skipToPostCreditsButton.layoutParams as? FrameLayout.LayoutParams ?: return
+        val desiredBottom = if (isHudVisible) dp(152) else dp(42)
+        if (lp.bottomMargin != desiredBottom) {
+            lp.bottomMargin = desiredBottom
+            skipToPostCreditsButton.layoutParams = lp
+        }
+    }
+
+    // =========================================================================
     // END-CREDITS "A CONTINUACIÓN · SIMILARES" STRIP FOR MOVIES (SAGA-NEXT FIRST)
     // =========================================================================
 
     private fun showEndCreditsPanel() {
         if (endCreditMovies.isEmpty()) return
+        hidePostCreditsButton(markDismissed = false)
         isEndCreditsVisible = true
         focusedEndCreditIndex = focusedEndCreditIndex.coerceIn(0, endCreditMovies.lastIndex)
         hudOverlay.visibility = View.GONE
@@ -2505,6 +2622,22 @@ class NativeTvPlayerOverlay(
             }
         }
 
+        // 5b. Handle floating "⏭ Saltar a escena post-créditos (OK)" pill when HUD is hidden
+        if (isPostCreditsPromptVisible && !isHudVisible) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (isPostCreditsJumpable) {
+                        performSkipToPostCredits()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    hidePostCreditsButton(markDismissed = true)
+                    return true
+                }
+            }
+        }
+
         val player = exoPlayer
         when (code) {
             KeyEvent.KEYCODE_BACK -> {
@@ -2514,6 +2647,10 @@ class NativeTvPlayerOverlay(
                 }
                 if (isSkipIntroVisible) {
                     hideSkipIntroButton(markDismissed = true)
+                    return true
+                }
+                if (isPostCreditsPromptVisible) {
+                    hidePostCreditsButton(markDismissed = true)
                     return true
                 }
                 if (isTimelineFocused) {
@@ -2982,6 +3119,7 @@ class NativeTvPlayerOverlay(
         updateSubtitleMargin()
         updateNextEpisodeCardMargin()
         updateSkipIntroMargin()
+        updatePostCreditsMargin()
         if (visible) {
             refreshHudStyles()
             updateClockAndSubtitles()
@@ -3156,26 +3294,85 @@ class NativeTvPlayerOverlay(
             }
         }
 
-        // 3. Movies: Auto-trigger "A continuación · Películas similares" during end credits
-        if (!isSeriesContent && endCreditMovies.isNotEmpty() && durMs >= 300_000L) {
+        // 3. Movies: Post-Credits Jump / Alert + Smart "A continuación · Películas similares" during end credits
+        if (!isSeriesContent && durMs >= 300_000L) {
             val remainingMs = durMs - realPosMs
             val progressRatio = realPosMs.toDouble() / durMs.toDouble()
             val atCredits = (creditsStartSec > 180 && realPosSec >= creditsStartSec) ||
                 (remainingMs in 1L..210_000L) ||
                 (durMs >= 1_200_000L && progressRatio >= 0.95)
-            if (
+
+            val effectiveCreditsRef = if (creditsStartSec > 180) {
+                creditsStartSec
+            } else {
+                ((durMs / 1000L).toInt() - 210).coerceAtLeast(180)
+            }
+            val hasValidPostCreditsJump = hasPostCreditsScene &&
+                postCreditsStartSec > 180 &&
+                postCreditsStartSec > effectiveCreditsRef + 12 &&
+                postCreditsStartSec * 1000L < durMs - 10_000L
+
+            val shouldShowJumpPill = hasValidPostCreditsJump &&
                 atCredits &&
-                !endCreditsDismissedForCurrent &&
-                !isEndCreditsVisible &&
+                realPosSec < postCreditsStartSec - 4 &&
+                !postCreditsDismissedForCurrent &&
                 !isDrawerOpen &&
                 !isSettingsOpen &&
-                !isHudVisible &&
-                player.isPlaying
-            ) {
-                showEndCreditsPanel()
-            } else if (isEndCreditsVisible && !atCredits && remainingMs > 240_000L) {
-                hideEndCreditsPanel(markDismissed = false)
+                !isEndCreditsVisible
+
+            val shouldShowStayNotice = hasPostCreditsScene &&
+                !hasValidPostCreditsJump &&
+                atCredits &&
+                remainingMs > 25_000L &&
+                !postCreditsDismissedForCurrent &&
+                !isDrawerOpen &&
+                !isSettingsOpen &&
+                !isEndCreditsVisible
+
+            when {
+                shouldShowJumpPill -> {
+                    if (!isPostCreditsPromptVisible || !isPostCreditsJumpable) {
+                        showPostCreditsButton(jumpable = true)
+                    }
+                }
+                shouldShowStayNotice -> {
+                    if (!isPostCreditsPromptVisible || isPostCreditsJumpable) {
+                        showPostCreditsButton(jumpable = false)
+                    }
+                }
+                isPostCreditsPromptVisible -> {
+                    hidePostCreditsButton(markDismissed = false)
+                }
             }
+
+            // Hold off auto-showing "A continuación" while a post-credits scene is still ahead
+            val holdEndCreditsForPostCredits = hasPostCreditsScene &&
+                !postCreditsDismissedForCurrent &&
+                if (hasValidPostCreditsJump) {
+                    realPosSec < postCreditsStartSec + 10
+                } else {
+                    remainingMs > 25_000L
+                }
+
+            if (endCreditMovies.isNotEmpty()) {
+                if (
+                    atCredits &&
+                    !holdEndCreditsForPostCredits &&
+                    !isPostCreditsPromptVisible &&
+                    !endCreditsDismissedForCurrent &&
+                    !isEndCreditsVisible &&
+                    !isDrawerOpen &&
+                    !isSettingsOpen &&
+                    !isHudVisible &&
+                    player.isPlaying
+                ) {
+                    showEndCreditsPanel()
+                } else if (isEndCreditsVisible && !atCredits && remainingMs > 240_000L) {
+                    hideEndCreditsPanel(markDismissed = false)
+                }
+            }
+        } else if (isPostCreditsPromptVisible) {
+            hidePostCreditsButton(markDismissed = false)
         }
 
         if (!subtitlesEnabled || subtitleCues.isEmpty()) {

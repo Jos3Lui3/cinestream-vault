@@ -1127,12 +1127,21 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     }
   }, [isTvMode, item.type, season, episode, liveSeasonsMap]);
 
-  // Fetch Skip Intro / Exact Credits markers (TheIntroDB + AniSkip) & End-Credits Similar Movies (Saga-next first)
+  // Fetch Skip Intro / Exact Credits / Post-Credits markers (TheIntroDB v2 + IntroDB + IMDb + AniSkip)
   const [skipMarkers, setSkipMarkers] = useState<{
     intro: { startSec: number; endSec: number } | null;
     creditsStartSec: number | null;
-  }>({ intro: null, creditsStartSec: null });
+    creditsEndSec: number | null;
+    postCredits: {
+      hasMidCredits: boolean;
+      hasAfterCredits: boolean;
+      startSec: number | null;
+      endSec: number | null;
+      summary: string;
+    } | null;
+  }>({ intro: null, creditsStartSec: null, creditsEndSec: null, postCredits: null });
   const [introDismissedForKey, setIntroDismissedForKey] = useState<string>('');
+  const [postCreditsDismissedForKey, setPostCreditsDismissedForKey] = useState<string>('');
   const [nextEpisodeDismissedForKey, setNextEpisodeDismissedForKey] = useState<string>('');
   const [endCreditsDismissed, setEndCreditsDismissed] = useState<boolean>(false);
   const [endCreditsMovies, setEndCreditsMovies] = useState<
@@ -1144,8 +1153,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   const [liveReportedDurationSec, setLiveReportedDurationSec] = useState<number>(0);
 
-  // When a movie has no explicit TheIntroDB credits timestamp, estimate end-credits start (last 5%, clamped to 3-5 min)
-  // once real player duration is known so Fire TV APK v1.0.22 triggers "A continuación" right as credits roll!
+  // When a movie has no explicit credits timestamp from TheIntroDB v2 / IntroDB, estimate end-credits start
+  // (last 5%, clamped to 3-5 min) once real player duration is known so Fire TV triggers cleanly!
   useEffect(() => {
     if (!isTvMode || item.type !== 'movie') return;
     if (skipMarkers.creditsStartSec !== null && skipMarkers.creditsStartSec > 180) return;
@@ -1168,10 +1177,18 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       const isAnimeTitle = (itemGenresRef.current || []).some(g =>
         /anime|animaci|animation/i.test(g)
       );
-      const cacheKey = `skip_v1:${item.imdbId}:${item.type}:${season}:${episode}`;
+      const cacheKey = `skip_v2:${item.imdbId}:${item.type}:${season}:${episode}`;
       const cached = await readFastCache<{
         intro: { startSec: number; endSec: number } | null;
         creditsStartSec: number | null;
+        creditsEndSec: number | null;
+        postCredits: {
+          hasMidCredits: boolean;
+          hasAfterCredits: boolean;
+          startSec: number | null;
+          endSec: number | null;
+          summary: string;
+        } | null;
       }>(cacheKey);
 
       if (!cancelled && cached) {
@@ -1181,6 +1198,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             cached.intro?.startSec ?? -1,
             cached.intro?.endSec ?? -1,
             cached.creditsStartSec ?? -1
+          );
+          window.CineStreamNative?.setTvPostCreditsInfo?.(
+            Boolean(cached.postCredits),
+            cached.postCredits?.startSec ?? -1,
+            cached.postCredits?.summary || ''
           );
         }
         return;
@@ -1200,11 +1222,21 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         const data = (await res.json()) as {
           intro?: { startSec: number; endSec: number } | null;
           creditsStartSec?: number | null;
+          creditsEndSec?: number | null;
+          postCredits?: {
+            hasMidCredits: boolean;
+            hasAfterCredits: boolean;
+            startSec: number | null;
+            endSec: number | null;
+            summary: string;
+          } | null;
         };
         if (cancelled) return;
         const parsed = {
           intro: data.intro || null,
-          creditsStartSec: typeof data.creditsStartSec === 'number' ? data.creditsStartSec : null
+          creditsStartSec: typeof data.creditsStartSec === 'number' ? data.creditsStartSec : null,
+          creditsEndSec: typeof data.creditsEndSec === 'number' ? data.creditsEndSec : null,
+          postCredits: data.postCredits || null
         };
         setSkipMarkers(parsed);
         void writeFastCache(cacheKey, parsed, 6 * 60 * 60 * 1000);
@@ -1214,6 +1246,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             parsed.intro?.endSec ?? -1,
             parsed.creditsStartSec ?? -1
           );
+          window.CineStreamNative?.setTvPostCreditsInfo?.(
+            Boolean(parsed.postCredits),
+            parsed.postCredits?.startSec ?? -1,
+            parsed.postCredits?.summary || ''
+          );
         }
       } catch {
         // Non-blocking
@@ -1222,6 +1259,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
     if (isTvMode) {
       window.CineStreamNative?.setTvSkipSegments?.(-1, -1, -1);
+      window.CineStreamNative?.setTvPostCreditsInfo?.(false, -1, '');
     }
     void loadSkipSegments();
 
@@ -1679,11 +1717,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       elapsedSeconds >= durationSeconds - 75 ||
       elapsedSeconds / durationSeconds >= 0.93);
 
-  const showMobileEndCreditsPrompt =
-    !isTvMode &&
+  const atMovieCredits =
     item.type === 'movie' &&
-    !endCreditsDismissed &&
-    endCreditsMovies.length > 0 &&
     durationSeconds >= 300 &&
     (livePlayerStatus === 'completed' ||
       (skipMarkers.creditsStartSec !== null &&
@@ -1691,6 +1726,48 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         elapsedSeconds >= skipMarkers.creditsStartSec) ||
       elapsedSeconds >= durationSeconds - 180 ||
       elapsedSeconds / durationSeconds >= 0.93);
+
+  const validPostCreditsJumpSec = (() => {
+    const raw = skipMarkers.postCredits?.startSec;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 180) return null;
+    const creditsRef =
+      skipMarkers.creditsStartSec !== null && skipMarkers.creditsStartSec > 180
+        ? skipMarkers.creditsStartSec
+        : durationSeconds >= 300
+          ? durationSeconds - 210
+          : 180;
+    if (raw <= creditsRef + 12) return null;
+    if (durationSeconds > 0 && raw >= durationSeconds - 10) return null;
+    return Math.floor(raw);
+  })();
+
+  const showMobilePostCreditsPrompt =
+    !isTvMode &&
+    item.type === 'movie' &&
+    Boolean(skipMarkers.postCredits) &&
+    postCreditsDismissedForKey !== currentPlaybackKey &&
+    atMovieCredits &&
+    livePlayerStatus !== 'completed' &&
+    (validPostCreditsJumpSec === null
+      ? durationSeconds <= 0 || elapsedSeconds < durationSeconds - 20
+      : elapsedSeconds < validPostCreditsJumpSec - 4);
+
+  const shouldHoldEndCreditsForPostCredits =
+    item.type === 'movie' &&
+    Boolean(skipMarkers.postCredits) &&
+    postCreditsDismissedForKey !== currentPlaybackKey &&
+    livePlayerStatus !== 'completed' &&
+    (validPostCreditsJumpSec !== null
+      ? elapsedSeconds < validPostCreditsJumpSec + 10
+      : durationSeconds > 0 && elapsedSeconds < durationSeconds - 25);
+
+  const showMobileEndCreditsPrompt =
+    !isTvMode &&
+    item.type === 'movie' &&
+    !endCreditsDismissed &&
+    endCreditsMovies.length > 0 &&
+    atMovieCredits &&
+    !shouldHoldEndCreditsForPostCredits;
 
   // Sync active mobile prompt into Android APK's native fullscreen floating card (no-op on Web/iOS/Fire TV)
   const mobileFsPromptPayload = (() => {
@@ -1702,6 +1779,15 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         title: '',
         cta: '⏭ Saltar Intro',
         targetSec: Math.floor(skipMarkers.intro.endSec)
+      });
+    }
+    if (showMobilePostCreditsPrompt && validPostCreditsJumpSec !== null) {
+      return JSON.stringify({
+        type: 'intro',
+        eyebrow: 'ESCENA POST-CRÉDITOS',
+        title: `Salta al ${formatSecondsToTimestamp(validPostCreditsJumpSec)}`,
+        cta: '⏭ Ir a escena',
+        targetSec: validPostCreditsJumpSec
       });
     }
     if (showMobileNextEpisodePrompt && nextEpisodePreview) {
@@ -1751,12 +1837,22 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   mobileFsActionHandlersRef.current = {
     onSkipIntro: (targetSec: number) => {
-      const target = targetSec > 0 ? targetSec : skipMarkers.intro?.endSec ?? elapsedSeconds;
+      const isPostCreditsJump = showMobilePostCreditsPrompt && validPostCreditsJumpSec !== null;
+      const target =
+        targetSec > 0
+          ? targetSec
+          : isPostCreditsJump
+            ? validPostCreditsJumpSec
+            : skipMarkers.intro?.endSec ?? elapsedSeconds;
       setElapsedSeconds(target);
       setSubClockSeconds(target);
       sendVidSrcCommand(`seek${Math.floor(target)}`);
       persistCurrentProgress(target);
-      setIntroDismissedForKey(currentPlaybackKey);
+      if (isPostCreditsJump) {
+        setPostCreditsDismissedForKey(currentPlaybackKey);
+      } else {
+        setIntroDismissedForKey(currentPlaybackKey);
+      }
     },
     onNextEpisode: () => {
       setNextEpisodeDismissedForKey(currentPlaybackKey);
@@ -1779,7 +1875,11 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     },
     onDismiss: (promptType: string) => {
       if (promptType === 'intro') {
-        setIntroDismissedForKey(currentPlaybackKey);
+        if (showMobilePostCreditsPrompt) {
+          setPostCreditsDismissedForKey(currentPlaybackKey);
+        } else {
+          setIntroDismissedForKey(currentPlaybackKey);
+        }
       } else if (promptType === 'next_episode') {
         setNextEpisodeDismissedForKey(currentPlaybackKey);
       } else if (promptType === 'next_movie') {
@@ -2695,6 +2795,50 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                 type="button"
                 onClick={() => setNextEpisodeDismissedForKey(currentPlaybackKey)}
                 aria-label="Ocultar aviso de siguiente capítulo"
+                className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Web / Android Mobile Post-Credits Scene Alert / Jump Banner */}
+        {showMobilePostCreditsPrompt && skipMarkers.postCredits && (
+          <div className="bg-amber-500/15 border border-amber-400/55 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                {validPostCreditsJumpSec !== null
+                  ? 'Escena post-créditos detectada'
+                  : '¡Quédate! Tiene escena post-créditos'}
+              </p>
+              <p className="text-xs text-slate-200 truncate">
+                {validPostCreditsJumpSec !== null
+                  ? `Salta los créditos directo al minuto ${formatSecondsToTimestamp(validPostCreditsJumpSec)}`
+                  : skipMarkers.postCredits.summary || 'Esta película incluye escena adicional durante o tras los créditos.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {validPostCreditsJumpSec !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setElapsedSeconds(validPostCreditsJumpSec);
+                    setSubClockSeconds(validPostCreditsJumpSec);
+                    sendVidSrcCommand(`seek${validPostCreditsJumpSec}`);
+                    persistCurrentProgress(validPostCreditsJumpSec);
+                    setPostCreditsDismissedForKey(currentPlaybackKey);
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>Saltar a escena</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPostCreditsDismissedForKey(currentPlaybackKey)}
+                aria-label="Ocultar aviso de escena post-créditos"
                 className="min-h-[38px] min-w-[38px] rounded-lg bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center"
               >
                 <X className="w-4 h-4" />

@@ -14,13 +14,14 @@ export const APP_CHANGELOG: ChangelogEntry[] = [
     versionCode: 23,
     channel: 'apk',
     date: 'Dic 2026',
-    title: 'Selector rápido de versiones de subtítulos en vivo en Fire TV Stick (y cambio en 1 toque en Android/Web)',
+    title: 'Selector de subtítulos en vivo + Motor multi-BD de créditos y salto a escenas post-créditos',
     isCurrent: true,
     highlights: [
       'En Fire TV Stick, al pulsar «CC» en la barra del reproductor nativo se abre directo «Versión subtítulo» para cambiar en vivo entre la pista de El Sitio y hasta 10 versiones distintas en español de OpenSubtitles (WEB-DL, BluRay, Exacta, etc.) sin cortar el video ni perder el segundo actual.',
-      'Cada cambio de pista reinicia automáticamente el desfase a 0.0s, guarda en memoria las versiones ya probadas para volver al instante y limpia líneas promocionales (osdb.link / OpenSubtitles).',
-      'En Android móvil y Web, las pistas en español del panel de subtítulos ahora incluyen botón «Usar ahora» para aplicarlas al reproductor en un solo toque.',
-      'Requiere recompilar el APK en GitHub Actions y actualizar encima en el Fire TV Stick (vía OTA o instalador, sin desinstalar) para tener el selector dentro del reproductor nativo.',
+      'Motor de créditos finales y escenas post-créditos reconstruido con respaldo automático entre 4 bases de datos reales en paralelo (TheIntroDB v2, IntroDB.app, IMDb y AniSkip): si una falla o no tiene el título, consulta automáticamente las demás.',
+      'En Fire TV Stick, Android móvil y Web, al llegar a los créditos de una película con escena post-créditos confirmada ahora aparece el botón «⏭ Saltar a escena post-créditos» (o aviso sin spoilers «🎬 ¡Quédate! Tiene escena post-créditos») y espera a que termine la escena antes de mostrar «A continuación».',
+      'En Android móvil y Web, las pistas en español del panel de subtítulos incluyen botón «Usar ahora» en un solo toque, y en la ficha de películas se muestra el aviso verificado de post-créditos con minuto aproximado.',
+      'Requiere recompilar el APK v1.0.24 (código 23) una sola vez en GitHub Actions y actualizar encima en Fire TV / Android para recibir tanto el selector de subtítulos en vivo como el salto nativo a escenas post-créditos.',
     ],
   },
   {

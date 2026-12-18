@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { registerTraktRoutes } from './server/traktOAuth.ts';
 import { registerMediaExtrasRoutes } from './server/mediaExtrasRouter.ts';
+import { resolveSkipAndPostCredits } from './server/skipSegmentsService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -8120,17 +8121,9 @@ Reglas:
   });
 
   // =========================================================================
-  // OPEN-SOURCE SKIP INTRO / CREDITS API (TheIntroDB + AniSkip with TTL Cache)
+  // MULTI-DATABASE SKIP INTRO / CREDITS / POST-CREDITS API
+  // (TheIntroDB v2 + IntroDB.app + IMDb GraphQL + AniSkip v2 with TTL Cache)
   // =========================================================================
-  interface SkipSegmentsPayload {
-    intro: { startSec: number; endSec: number } | null;
-    recap: { startSec: number; endSec: number } | null;
-    creditsStartSec: number | null;
-    source: 'theintrodb' | 'aniskip' | 'none';
-  }
-  const skipSegmentsCache = new Map<string, { expiresAt: number; data: SkipSegmentsPayload }>();
-  const malIdCache = new Map<string, { expiresAt: number; malId: number | null }>();
-
   app.get('/api/media/skip-segments', async (req: Request, res: Response) => {
     const imdbId = String(req.query.imdbId || '').trim().toLowerCase();
     const type = String(req.query.type || 'movie').trim().toLowerCase() === 'series' ? 'series' : 'movie';
@@ -8139,195 +8132,28 @@ Reglas:
     const title = String(req.query.title || '').trim().slice(0, 120);
     const isAnime = String(req.query.isAnime || '').trim().toLowerCase() === 'true';
 
-    const emptyResult: SkipSegmentsPayload = {
-      intro: null,
-      recap: null,
-      creditsStartSec: null,
-      source: 'none'
-    };
-
-    if (!/^tt\d{6,10}$/.test(imdbId) && !title) {
-      res.json(emptyResult);
-      return;
-    }
-
-    const cacheKey = `${imdbId}|${type}|${season}|${episode}|${isAnime ? 'a' : 'n'}`;
-    const cached = skipSegmentsCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    try {
+      const result = await resolveSkipAndPostCredits({
+        imdbId,
+        type,
+        season,
+        episode,
+        title,
+        isAnime
+      });
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.json(cached.data);
-      return;
+      res.json(result);
+    } catch {
+      res.json({
+        intro: null,
+        recap: null,
+        creditsStartSec: null,
+        creditsEndSec: null,
+        postCredits: null,
+        sources: [],
+        source: 'none'
+      });
     }
-
-    const fetchJsonWithTimeout = async (url: string, timeoutMs = 3500): Promise<unknown | null> => {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      try {
-        const resp = await fetch(url, {
-          signal: ctrl.signal,
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'CineStreamVault/1.0.14'
-          }
-        });
-        if (!resp.ok) return null;
-        return await resp.json();
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-
-    let result: SkipSegmentsPayload = { ...emptyResult };
-
-    // 1. Try AniSkip for Anime series first (most comprehensive OP/ED/Recap DB for anime)
-    if (isAnime && type === 'series' && title) {
-      try {
-        const malKey = title.toLowerCase();
-        let malId: number | null = null;
-        const cachedMal = malIdCache.get(malKey);
-        if (cachedMal && cachedMal.expiresAt > Date.now()) {
-          malId = cachedMal.malId;
-        } else {
-          const jikan = (await fetchJsonWithTimeout(
-            `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(title)}&limit=1`,
-            3000
-          )) as { data?: Array<{ mal_id?: number }> } | null;
-          malId = jikan?.data?.[0]?.mal_id ?? null;
-          malIdCache.set(malKey, { expiresAt: Date.now() + 24 * 60 * 60 * 1000, malId });
-        }
-
-        if (malId && malId > 0) {
-          const aniSkip = (await fetchJsonWithTimeout(
-            `https://api.aniskip.com/v2/skip-times/${malId}/${episode}?types=op&types=ed&types=recap&episodeLength=0`,
-            3000
-          )) as {
-            found?: boolean;
-            results?: Array<{
-              skipType?: string;
-              interval?: { startTime?: number; endTime?: number };
-            }>;
-          } | null;
-
-          if (aniSkip?.found && Array.isArray(aniSkip.results)) {
-            let intro: { startSec: number; endSec: number } | null = null;
-            let recap: { startSec: number; endSec: number } | null = null;
-            let creditsStartSec: number | null = null;
-
-            for (const entry of aniSkip.results) {
-              const s = Math.round(Number(entry.interval?.startTime ?? -1));
-              const e = Math.round(Number(entry.interval?.endTime ?? -1));
-              if (s < 0 || e <= s) continue;
-              if (entry.skipType === 'op' && !intro) {
-                intro = { startSec: s, endSec: e };
-              } else if (entry.skipType === 'recap' && !recap) {
-                recap = { startSec: s, endSec: e };
-              } else if (entry.skipType === 'ed' && creditsStartSec === null) {
-                creditsStartSec = s;
-              }
-            }
-
-            if (intro || recap || creditsStartSec !== null) {
-              result = { intro, recap, creditsStartSec, source: 'aniskip' };
-            }
-          }
-        }
-      } catch {
-        // Non-blocking
-      }
-    }
-
-    // 2. Query TheIntroDB for Movies & TV Series (intros, recaps, exact credits start)
-    if (result.source === 'none' && /^tt\d{6,10}$/.test(imdbId)) {
-      try {
-        const qs = new URLSearchParams({ imdb_id: imdbId });
-        if (type === 'series') {
-          qs.set('season', String(season));
-          qs.set('episode', String(episode));
-        }
-        const raw = (await fetchJsonWithTimeout(
-          `https://api.theintrodb.org/v1/media?${qs.toString()}`,
-          3500
-        )) as {
-          intro?: { start_sec?: number; end_sec?: number; start_ms?: number; end_ms?: number };
-          recap?: { start_sec?: number; end_sec?: number; start_ms?: number; end_ms?: number };
-          credits?: { start_sec?: number; start_ms?: number };
-          outro?: { start_sec?: number; start_ms?: number };
-          segments?: Array<{
-            type?: string;
-            start_sec?: number;
-            end_sec?: number;
-            start_ms?: number;
-            end_ms?: number;
-          }>;
-        } | null;
-
-        if (raw && typeof raw === 'object') {
-          const toSec = (secVal?: number, msVal?: number): number | null => {
-            if (typeof secVal === 'number' && Number.isFinite(secVal) && secVal >= 0) {
-              return Math.round(secVal);
-            }
-            if (typeof msVal === 'number' && Number.isFinite(msVal) && msVal >= 0) {
-              return Math.round(msVal / 1000);
-            }
-            return null;
-          };
-
-          let intro: { startSec: number; endSec: number } | null = null;
-          let recap: { startSec: number; endSec: number } | null = null;
-          let creditsStartSec: number | null = null;
-
-          if (raw.intro) {
-            const s = toSec(raw.intro.start_sec, raw.intro.start_ms);
-            const e = toSec(raw.intro.end_sec, raw.intro.end_ms);
-            if (s !== null && e !== null && e > s + 5) intro = { startSec: s, endSec: e };
-          }
-          if (raw.recap) {
-            const s = toSec(raw.recap.start_sec, raw.recap.start_ms);
-            const e = toSec(raw.recap.end_sec, raw.recap.end_ms);
-            if (s !== null && e !== null && e > s + 5) recap = { startSec: s, endSec: e };
-          }
-          const directCredits =
-            toSec(raw.credits?.start_sec, raw.credits?.start_ms) ??
-            toSec(raw.outro?.start_sec, raw.outro?.start_ms);
-          if (directCredits !== null && directCredits > 120) {
-            creditsStartSec = directCredits;
-          }
-
-          if (Array.isArray(raw.segments)) {
-            for (const seg of raw.segments) {
-              const kind = String(seg.type || '').toLowerCase();
-              const s = toSec(seg.start_sec, seg.start_ms);
-              const e = toSec(seg.end_sec, seg.end_ms);
-              if (kind === 'intro' && !intro && s !== null && e !== null && e > s + 5) {
-                intro = { startSec: s, endSec: e };
-              } else if (kind === 'recap' && !recap && s !== null && e !== null && e > s + 5) {
-                recap = { startSec: s, endSec: e };
-              } else if ((kind === 'credits' || kind === 'outro') && creditsStartSec === null && s !== null && s > 120) {
-                creditsStartSec = s;
-              }
-            }
-          }
-
-          if (intro || recap || creditsStartSec !== null) {
-            result = { intro, recap, creditsStartSec, source: 'theintrodb' };
-          }
-        }
-      } catch {
-        // Non-blocking
-      }
-    }
-
-    if (skipSegmentsCache.size > 400) {
-      skipSegmentsCache.clear();
-    }
-    skipSegmentsCache.set(cacheKey, {
-      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
-      data: result
-    });
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json(result);
   });
 
   // Trakt OAuth 2.0 + Fire TV Device Pairing + History/Watchlist Sync
@@ -8344,7 +8170,11 @@ Reglas:
   registerTraktRoutes(app, traktLimiter);
   registerMediaExtrasRoutes(app, extrasLimiter);
 
-  if (process.env.NODE_ENV !== 'production') {
+  const distPath = path.resolve(__dirname, 'dist');
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+  const shouldUseViteDev = process.env.NODE_ENV === 'development' || !hasBuiltDist;
+
+  if (shouldUseViteDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -8394,7 +8224,6 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
@@ -8417,4 +8246,7 @@ export class ErrorOverlay extends HTMLElement {}
   });
 }
 
-startServer();
+startServer().catch(err => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

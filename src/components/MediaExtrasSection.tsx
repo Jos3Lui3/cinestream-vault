@@ -222,6 +222,19 @@ export const MediaExtrasSection: React.FC<MediaExtrasSectionProps> = ({
                   <div className="text-xs leading-relaxed">
                     <p className="font-semibold text-amber-300">Aviso de escena post-créditos</p>
                     <p className="text-slate-200 mt-0.5">{extras.postCredits.summary}</p>
+                    {typeof extras.postCredits.startSec === 'number' && extras.postCredits.startSec > 180 && (
+                      <p className="text-[11px] font-mono text-amber-300/90 mt-1">
+                        Salto directo disponible al llegar a créditos (~
+                        {Math.floor(extras.postCredits.startSec / 3600) > 0
+                          ? `${Math.floor(extras.postCredits.startSec / 3600)}:${String(
+                              Math.floor((extras.postCredits.startSec % 3600) / 60)
+                            ).padStart(2, '0')}:${String(Math.floor(extras.postCredits.startSec % 60)).padStart(2, '0')}`
+                          : `${Math.floor(extras.postCredits.startSec / 60)}:${String(
+                              Math.floor(extras.postCredits.startSec % 60)
+                            ).padStart(2, '0')}`}
+                        )
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
