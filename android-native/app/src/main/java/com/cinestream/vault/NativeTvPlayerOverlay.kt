@@ -984,7 +984,7 @@ class NativeTvPlayerOverlay(
         buildSettingsRows()
         applyAspectMode()
         applyNightDimMode()
-        applySubtitleSize()
+        applySubtitleAppearance()
         rebuildHudButtons()
     }
 
@@ -1245,7 +1245,7 @@ class NativeTvPlayerOverlay(
         container.requestFocus()
         applyAspectMode()
         applyNightDimMode()
-        applySubtitleSize()
+        applySubtitleAppearance()
         refreshSettingsPanelStyles()
         rebuildHudButtons()
         setHudVisible(!isRetry)
