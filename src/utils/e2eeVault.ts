@@ -1,4 +1,5 @@
 import { AdShieldMode, CustomList, TvCastQueueItem, WatchProgressEntry } from '../../server';
+import type { SubtitleAppearance } from './i18n';
 
 export interface SyncedSportsSource {
   id: string;
@@ -36,6 +37,7 @@ export interface EncryptedVaultPayload {
   subtitleLanguage?: string;
   subtitleDsLang?: string;
   subtitleFontSize?: 'normal' | 'large' | 'tv';
+  subtitleStyle?: SubtitleAppearance;
   updatedAt: string;
 }
 

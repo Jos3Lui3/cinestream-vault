@@ -108,8 +108,10 @@ import {
   SyncedSportsSource
 } from './utils/e2eeVault';
 import {
+  normalizeSubtitleAppearance,
   readStoredUiPreferences,
   saveStoredUiPreferences,
+  SubtitleAppearance,
   UI_STRINGS,
   UserUiPreferences
 } from './utils/i18n';
@@ -1066,11 +1068,16 @@ export default function App() {
                     // Ignore storage error
                   }
                 }
+                const nextFontSize = vault.subtitleFontSize || uiPrefsRef.current.subtitleFontSize;
                 const nextPrefs: UserUiPreferences = {
                   uiLanguage: vault.uiLanguage || uiPrefsRef.current.uiLanguage,
                   subtitleLanguage: vault.subtitleLanguage || uiPrefsRef.current.subtitleLanguage,
                   subtitleDsLang: vault.subtitleDsLang || uiPrefsRef.current.subtitleDsLang,
-                  subtitleFontSize: vault.subtitleFontSize || uiPrefsRef.current.subtitleFontSize
+                  subtitleFontSize: nextFontSize,
+                  subtitleStyle: normalizeSubtitleAppearance(
+                    { ...uiPrefsRef.current.subtitleStyle, fontSize: nextFontSize },
+                    nextFontSize
+                  )
                 };
                 setUiPrefs(nextPrefs);
                 uiPrefsRef.current = nextPrefs;
@@ -1851,6 +1858,24 @@ export default function App() {
     };
   }, [activeDomain, mirrors]);
 
+  // Push unified subtitle visual style to Native Android Mobile fullscreen & Fire TV ExoPlayer
+  useEffect(() => {
+    const pushStyle = () => {
+      const bridge = window.CineStreamNative;
+      if (!bridge?.setSubtitleStyle) return;
+      try {
+        bridge.setSubtitleStyle(JSON.stringify(uiPrefs.subtitleStyle));
+      } catch {
+        // Ignore bridge serialization error
+      }
+    };
+    pushStyle();
+    window.addEventListener('cinestream:native-bridge-ready', pushStyle);
+    return () => {
+      window.removeEventListener('cinestream:native-bridge-ready', pushStyle);
+    };
+  }, [uiPrefs.subtitleStyle]);
+
   // Ensure Native Android / Fire TV APK automatically uses Sin Sandbox mode unless user explicitly chose otherwise
   useEffect(() => {
     const applyNativeApkShieldDefault = () => {
@@ -1958,6 +1983,7 @@ export default function App() {
           subtitleLanguage: uiPrefsRef.current.subtitleLanguage,
           subtitleDsLang: uiPrefsRef.current.subtitleDsLang,
           subtitleFontSize: uiPrefsRef.current.subtitleFontSize,
+          subtitleStyle: uiPrefsRef.current.subtitleStyle,
           updatedAt: stampedAccount.updatedAt
         };
 
@@ -2082,7 +2108,16 @@ export default function App() {
           localStorage.setItem(ANIME_EXTERNAL_DOMAIN_KEY, remote.animeExternalDomain);
           setLocalAnimeDomain(remote.animeExternalDomain);
         }
-        if (remote.uiLanguage || remote.subtitleLanguage || remote.subtitleFontSize) {
+        if (
+          remote.uiLanguage ||
+          remote.subtitleLanguage ||
+          remote.subtitleFontSize ||
+          remote.subtitleStyle
+        ) {
+          const nextStyle = normalizeSubtitleAppearance(
+            remote.subtitleStyle || uiPrefsRef.current.subtitleStyle,
+            remote.subtitleFontSize || uiPrefsRef.current.subtitleFontSize
+          );
           const nextPrefs: UserUiPreferences = {
             uiLanguage:
               remote.uiLanguage === 'en' || remote.uiLanguage === 'pt' || remote.uiLanguage === 'es'
@@ -2090,7 +2125,8 @@ export default function App() {
                 : uiPrefsRef.current.uiLanguage,
             subtitleLanguage: remote.subtitleLanguage || uiPrefsRef.current.subtitleLanguage,
             subtitleDsLang: remote.subtitleDsLang || uiPrefsRef.current.subtitleDsLang,
-            subtitleFontSize: remote.subtitleFontSize || uiPrefsRef.current.subtitleFontSize
+            subtitleFontSize: nextStyle.fontSize,
+            subtitleStyle: nextStyle
           };
           setUiPrefs(nextPrefs);
           uiPrefsRef.current = nextPrefs;
@@ -5010,6 +5046,25 @@ export default function App() {
           defaultSubtitleLang={uiPrefs.subtitleLanguage}
           defaultDsLang={uiPrefs.subtitleDsLang}
           defaultSubFontSize={uiPrefs.subtitleFontSize}
+          subtitleStyle={uiPrefs.subtitleStyle}
+          onChangeSubtitleStyle={(nextStyle: SubtitleAppearance) => {
+            const nextPrefs: UserUiPreferences = {
+              ...uiPrefsRef.current,
+              subtitleFontSize: nextStyle.fontSize,
+              subtitleStyle: nextStyle
+            };
+            setUiPrefs(nextPrefs);
+            uiPrefsRef.current = nextPrefs;
+            saveStoredUiPreferences(nextPrefs);
+            if (cloudUserRef.current?.uid && cloudUserRef.current.emailVerified) {
+              void pushAllStateToFirebase(cloudUserRef.current.uid, accountRef.current, {
+                includeCollections: false
+              });
+            }
+            if (e2eeSecretRef.current) {
+              void pushAccountSync(accountRef.current);
+            }
+          }}
           initialProgress={computedInitialProgress}
           deviceLabel={currentDeviceName}
           isTvMode={isTvMode}

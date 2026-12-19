@@ -144,6 +144,11 @@ class NativeTvPlayerOverlay(
         private const val PREF_AUDIO_BOOST = "audio_boost_level"
         private const val PREF_NIGHT_DIM = "night_dim_level"
         private const val PREF_SUBTITLE_SIZE = "subtitle_size_level"
+        private const val PREF_SUBTITLE_COLOR = "subtitle_color_id"
+        private const val PREF_SUBTITLE_BG = "subtitle_bg_id"
+        private const val PREF_SUBTITLE_FONT = "subtitle_font_id"
+        private const val PREF_SUBTITLE_EDGE = "subtitle_edge_id"
+        private const val PREF_SUBTITLE_POS = "subtitle_pos_id"
         private const val PREF_STILL_WATCHING_LIMIT = "still_watching_limit"
 
         private const val QUALITY_AUTO_MAX = -1
@@ -154,6 +159,9 @@ class NativeTvPlayerOverlay(
         private val AUDIO_BOOST_MB = intArrayOf(0, 400, 800, 1200)
         private val NIGHT_DIM_ALPHAS = floatArrayOf(0f, 0.20f, 0.40f, 0.60f)
         private val SUBTITLE_SIZE_SP = floatArrayOf(18f, 22f, 28f)
+        private val SUBTITLE_COLOR_IDS = listOf("white", "yellow", "amber", "cyan", "green")
+        private val SUBTITLE_BG_IDS = listOf("dark", "solid", "subtle", "none")
+        private val SUBTITLE_POS_IDS = listOf("bottom", "raised", "top")
         // Sleep timer modes: 0=Off, 1=30m, 2=60m, 3=90m, 4=End of current video
         private val SLEEP_TIMER_MINUTES = intArrayOf(0, 30, 60, 90, -1)
         // Auto-pause series after N unattended consecutive episodes: 0=Off, 2, 3 (default)
@@ -298,6 +306,11 @@ class NativeTvPlayerOverlay(
     private var nightDimLevel: Int = prefs.getInt(PREF_NIGHT_DIM, 0).coerceIn(0, 3)
     private var subtitlesEnabled: Boolean = true
     private var subtitleSizeLevel: Int = prefs.getInt(PREF_SUBTITLE_SIZE, 1).coerceIn(0, 2)
+    private var subtitleColorId: String = prefs.getString(PREF_SUBTITLE_COLOR, "white") ?: "white"
+    private var subtitleBgId: String = prefs.getString(PREF_SUBTITLE_BG, "dark") ?: "dark"
+    private var subtitleFontId: String = prefs.getString(PREF_SUBTITLE_FONT, "sans") ?: "sans"
+    private var subtitleEdgeId: String = prefs.getString(PREF_SUBTITLE_EDGE, "shadow") ?: "shadow"
+    private var subtitlePosId: String = prefs.getString(PREF_SUBTITLE_POS, "bottom") ?: "bottom"
     private var subtitleOffsetMs: Long = 0L
     private var subtitleCues: List<SubtitleCue> = emptyList()
     private var elSitioSubtitleCues: List<SubtitleCue> = emptyList()
@@ -459,18 +472,9 @@ class NativeTvPlayerOverlay(
         }
         container.addView(loadingOverlay)
 
-        // Crisp Fire TV Subtitle Overlay
+        // Crisp Fire TV Subtitle Overlay (styled dynamically by SubtitleAppearance)
         subtitleView = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, SUBTITLE_SIZE_SP[subtitleSizeLevel])
-            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setShadowLayer(4f, 0f, 2f, Color.BLACK)
-            setPadding(dp(18), dp(8), dp(18), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(195, 6, 8, 14))
-                cornerRadius = dp(10).toFloat()
-            }
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -483,6 +487,7 @@ class NativeTvPlayerOverlay(
             }
         }
         container.addView(subtitleView)
+        applySubtitleAppearance()
 
         // Auto-hiding Fire TV HUD overlay
         hudOverlay = FrameLayout(context).apply {
@@ -1945,6 +1950,9 @@ class NativeTvPlayerOverlay(
             "subs_toggle" to "Subtítulos",
             "subs_track" to "Versión subtítulo",
             "subs_size" to "Tamaño subtítulos",
+            "subs_color" to "Color subtítulos",
+            "subs_bg" to "Fondo subtítulos",
+            "subs_pos" to "Posición subtítulos",
             "subs_sync" to "Desfase subtítulos"
         )
 
@@ -2149,7 +2157,25 @@ class NativeTvPlayerOverlay(
             "subs_size" -> {
                 subtitleSizeLevel = (subtitleSizeLevel + delta + SUBTITLE_SIZE_SP.size) % SUBTITLE_SIZE_SP.size
                 prefs.edit().putInt(PREF_SUBTITLE_SIZE, subtitleSizeLevel).apply()
-                applySubtitleSize()
+                applySubtitleAppearance()
+            }
+            "subs_color" -> {
+                val curIdx = SUBTITLE_COLOR_IDS.indexOf(subtitleColorId).let { if (it < 0) 0 else it }
+                subtitleColorId = SUBTITLE_COLOR_IDS[(curIdx + delta + SUBTITLE_COLOR_IDS.size) % SUBTITLE_COLOR_IDS.size]
+                prefs.edit().putString(PREF_SUBTITLE_COLOR, subtitleColorId).apply()
+                applySubtitleAppearance()
+            }
+            "subs_bg" -> {
+                val curIdx = SUBTITLE_BG_IDS.indexOf(subtitleBgId).let { if (it < 0) 0 else it }
+                subtitleBgId = SUBTITLE_BG_IDS[(curIdx + delta + SUBTITLE_BG_IDS.size) % SUBTITLE_BG_IDS.size]
+                prefs.edit().putString(PREF_SUBTITLE_BG, subtitleBgId).apply()
+                applySubtitleAppearance()
+            }
+            "subs_pos" -> {
+                val curIdx = SUBTITLE_POS_IDS.indexOf(subtitlePosId).let { if (it < 0) 0 else it }
+                subtitlePosId = SUBTITLE_POS_IDS[(curIdx + delta + SUBTITLE_POS_IDS.size) % SUBTITLE_POS_IDS.size]
+                prefs.edit().putString(PREF_SUBTITLE_POS, subtitlePosId).apply()
+                applySubtitleAppearance()
             }
             "subs_sync" -> {
                 subtitleOffsetMs = (subtitleOffsetMs + delta * 500L).coerceIn(-5000L, 5000L)
@@ -2228,6 +2254,24 @@ class NativeTvPlayerOverlay(
                     0 -> "Normal"
                     2 -> "Gigante TV"
                     else -> "Grande"
+                }
+                "subs_color" -> when (subtitleColorId) {
+                    "yellow" -> "Amarillo cine"
+                    "amber" -> "Ámbar"
+                    "cyan" -> "Cian"
+                    "green" -> "Verde"
+                    else -> "Blanco"
+                }
+                "subs_bg" -> when (subtitleBgId) {
+                    "solid" -> "Sólido (96%)"
+                    "subtle" -> "Suave (45%)"
+                    "none" -> "Sin fondo"
+                    else -> "Oscuro (80%)"
+                }
+                "subs_pos" -> when (subtitlePosId) {
+                    "raised" -> "Elevado"
+                    "top" -> "Arriba"
+                    else -> "Abajo"
                 }
                 "subs_sync" -> {
                     val secs = subtitleOffsetMs / 1000.0
@@ -2309,9 +2353,90 @@ class NativeTvPlayerOverlay(
         }
     }
 
-    private fun applySubtitleSize() {
+    fun applySubtitleStyleJson(styleJson: String) {
+        val trimmed = styleJson.trim()
+        if (trimmed.isEmpty()) return
+        mainHandler.post {
+            try {
+                val obj = JSONObject(trimmed)
+                val fontSize = obj.optString("fontSize", "").trim().lowercase()
+                subtitleSizeLevel = when (fontSize) {
+                    "normal" -> 0
+                    "tv" -> 2
+                    "large" -> 1
+                    else -> subtitleSizeLevel
+                }
+                val color = obj.optString("textColor", "").trim().lowercase()
+                if (color in SUBTITLE_COLOR_IDS) subtitleColorId = color
+                val bg = obj.optString("bgStyle", "").trim().lowercase()
+                if (bg in SUBTITLE_BG_IDS) subtitleBgId = bg
+                val font = obj.optString("fontFamily", "").trim().lowercase()
+                if (font in listOf("sans", "serif", "mono")) subtitleFontId = font
+                val edge = obj.optString("edgeStyle", "").trim().lowercase()
+                if (edge in listOf("shadow", "outline", "none")) subtitleEdgeId = edge
+                val pos = obj.optString("position", "").trim().lowercase()
+                if (pos in SUBTITLE_POS_IDS) subtitlePosId = pos
+
+                prefs.edit()
+                    .putInt(PREF_SUBTITLE_SIZE, subtitleSizeLevel)
+                    .putString(PREF_SUBTITLE_COLOR, subtitleColorId)
+                    .putString(PREF_SUBTITLE_BG, subtitleBgId)
+                    .putString(PREF_SUBTITLE_FONT, subtitleFontId)
+                    .putString(PREF_SUBTITLE_EDGE, subtitleEdgeId)
+                    .putString(PREF_SUBTITLE_POS, subtitlePosId)
+                    .apply()
+                applySubtitleAppearance()
+                if (isSettingsOpen) {
+                    refreshSettingsPanelStyles()
+                }
+            } catch (_: Exception) {
+                // Ignore malformed JSON
+            }
+        }
+    }
+
+    private fun applySubtitleAppearance() {
         val sizeSp = SUBTITLE_SIZE_SP[subtitleSizeLevel.coerceIn(0, SUBTITLE_SIZE_SP.lastIndex)]
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+
+        val colorHex = when (subtitleColorId) {
+            "yellow" -> "#FDE047"
+            "amber" -> "#FBBF24"
+            "cyan" -> "#67E8F9"
+            "green" -> "#86EFAC"
+            else -> "#FFFFFF"
+        }
+        subtitleView.setTextColor(Color.parseColor(colorHex))
+
+        subtitleView.typeface = when (subtitleFontId) {
+            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            else -> Typeface.DEFAULT_BOLD
+        }
+
+        when (subtitleEdgeId) {
+            "outline" -> subtitleView.setShadowLayer(8f, 0f, 0f, Color.BLACK)
+            "none" -> subtitleView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            else -> subtitleView.setShadowLayer(4f, 0f, 2f, Color.BLACK)
+        }
+
+        if (subtitleBgId == "none") {
+            subtitleView.background = null
+            subtitleView.setPadding(dp(10), dp(4), dp(10), dp(4))
+        } else {
+            val bgColor = when (subtitleBgId) {
+                "solid" -> Color.argb(245, 0, 0, 0)
+                "subtle" -> Color.argb(115, 0, 0, 0)
+                else -> Color.argb(205, 6, 8, 14)
+            }
+            subtitleView.background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(10).toFloat()
+            }
+            subtitleView.setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+
+        updateSubtitleMargin()
     }
 
     private fun applyAudioBoost() {
@@ -3138,13 +3263,29 @@ class NativeTvPlayerOverlay(
 
     private fun updateSubtitleMargin() {
         val lp = subtitleView.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (subtitlePosId == "top") {
+            val desiredGravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            val desiredTop = if (isHudVisible) dp(104) else dp(32)
+            if (lp.gravity != desiredGravity || lp.topMargin != desiredTop || lp.bottomMargin != 0) {
+                lp.gravity = desiredGravity
+                lp.topMargin = desiredTop
+                lp.bottomMargin = 0
+                subtitleView.layoutParams = lp
+            }
+            return
+        }
+
+        val desiredGravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        val baseBottom = if (subtitlePosId == "raised") dp(88) else dp(38)
         val desiredBottom = when {
             isDrawerOpen -> dp(395)
             isEndCreditsVisible -> dp(315)
-            isHudVisible -> dp(138)
-            else -> dp(38)
+            isHudVisible -> maxOf(dp(138), baseBottom + dp(70))
+            else -> baseBottom
         }
-        if (lp.bottomMargin != desiredBottom) {
+        if (lp.gravity != desiredGravity || lp.bottomMargin != desiredBottom || lp.topMargin != 0) {
+            lp.gravity = desiredGravity
+            lp.topMargin = 0
             lp.bottomMargin = desiredBottom
             subtitleView.layoutParams = lp
         }

@@ -1,11 +1,118 @@
 export type UiLanguage = 'es' | 'en' | 'pt';
 export type SubtitleFontSize = 'normal' | 'large' | 'tv';
+export type SubtitleTextColor = 'white' | 'yellow' | 'amber' | 'cyan' | 'green';
+export type SubtitleBgStyle = 'dark' | 'solid' | 'subtle' | 'none';
+export type SubtitleFontFamily = 'sans' | 'serif' | 'mono';
+export type SubtitleEdgeStyle = 'shadow' | 'outline' | 'none';
+export type SubtitlePosition = 'bottom' | 'raised' | 'top';
+
+export interface SubtitleAppearance {
+  fontSize: SubtitleFontSize;
+  textColor: SubtitleTextColor;
+  bgStyle: SubtitleBgStyle;
+  fontFamily: SubtitleFontFamily;
+  edgeStyle: SubtitleEdgeStyle;
+  position: SubtitlePosition;
+}
+
+export const DEFAULT_SUBTITLE_APPEARANCE: SubtitleAppearance = {
+  fontSize: 'large',
+  textColor: 'white',
+  bgStyle: 'dark',
+  fontFamily: 'sans',
+  edgeStyle: 'shadow',
+  position: 'bottom'
+};
+
+export const SUBTITLE_STYLE_PRESETS: Array<{
+  id: string;
+  label: string;
+  style: SubtitleAppearance;
+}> = [
+  {
+    id: 'cinema',
+    label: 'Cine Clásico',
+    style: {
+      fontSize: 'large',
+      textColor: 'white',
+      bgStyle: 'dark',
+      fontFamily: 'sans',
+      edgeStyle: 'shadow',
+      position: 'bottom'
+    }
+  },
+  {
+    id: 'yellow_tv',
+    label: 'Amarillo TV',
+    style: {
+      fontSize: 'large',
+      textColor: 'yellow',
+      bgStyle: 'none',
+      fontFamily: 'sans',
+      edgeStyle: 'outline',
+      position: 'bottom'
+    }
+  },
+  {
+    id: 'high_contrast',
+    label: 'Alto Contraste',
+    style: {
+      fontSize: 'tv',
+      textColor: 'yellow',
+      bgStyle: 'solid',
+      fontFamily: 'sans',
+      edgeStyle: 'shadow',
+      position: 'raised'
+    }
+  },
+  {
+    id: 'minimal',
+    label: 'Minimalista',
+    style: {
+      fontSize: 'normal',
+      textColor: 'white',
+      bgStyle: 'subtle',
+      fontFamily: 'serif',
+      edgeStyle: 'shadow',
+      position: 'bottom'
+    }
+  }
+];
+
+export function normalizeSubtitleAppearance(
+  raw?: Partial<SubtitleAppearance> | null,
+  fallbackFontSize: SubtitleFontSize = 'large'
+): SubtitleAppearance {
+  const fontSize: SubtitleFontSize =
+    raw?.fontSize === 'normal' || raw?.fontSize === 'tv' || raw?.fontSize === 'large'
+      ? raw.fontSize
+      : fallbackFontSize;
+  const textColor: SubtitleTextColor =
+    raw?.textColor === 'yellow' ||
+    raw?.textColor === 'amber' ||
+    raw?.textColor === 'cyan' ||
+    raw?.textColor === 'green'
+      ? raw.textColor
+      : 'white';
+  const bgStyle: SubtitleBgStyle =
+    raw?.bgStyle === 'solid' || raw?.bgStyle === 'subtle' || raw?.bgStyle === 'none'
+      ? raw.bgStyle
+      : 'dark';
+  const fontFamily: SubtitleFontFamily =
+    raw?.fontFamily === 'serif' || raw?.fontFamily === 'mono' ? raw.fontFamily : 'sans';
+  const edgeStyle: SubtitleEdgeStyle =
+    raw?.edgeStyle === 'outline' || raw?.edgeStyle === 'none' ? raw.edgeStyle : 'shadow';
+  const position: SubtitlePosition =
+    raw?.position === 'raised' || raw?.position === 'top' ? raw.position : 'bottom';
+  return { fontSize, textColor, bgStyle, fontFamily, edgeStyle, position };
+}
 
 export interface UserUiPreferences {
   uiLanguage: UiLanguage;
   subtitleLanguage: string;
   subtitleDsLang: string;
   subtitleFontSize: SubtitleFontSize;
+  subtitleStyle: SubtitleAppearance;
 }
 
 export const UI_PREFS_STORAGE_KEY = 'cinestream_ui_prefs_v1';
@@ -14,7 +121,8 @@ export const DEFAULT_UI_PREFERENCES: UserUiPreferences = {
   uiLanguage: 'es',
   subtitleLanguage: 'Español',
   subtitleDsLang: 'es,en',
-  subtitleFontSize: 'large'
+  subtitleFontSize: 'large',
+  subtitleStyle: DEFAULT_SUBTITLE_APPEARANCE
 };
 
 export const UI_LANGUAGE_OPTIONS: Array<{
@@ -52,11 +160,13 @@ export function readStoredUiPreferences(): UserUiPreferences {
         parsed.subtitleFontSize === 'normal' || parsed.subtitleFontSize === 'tv'
           ? parsed.subtitleFontSize
           : 'large';
+      const subtitleStyle = normalizeSubtitleAppearance(parsed.subtitleStyle, subtitleFontSize);
       return {
         uiLanguage,
         subtitleLanguage: parsed.subtitleLanguage || DEFAULT_UI_PREFERENCES.subtitleLanguage,
         subtitleDsLang: parsed.subtitleDsLang || DEFAULT_UI_PREFERENCES.subtitleDsLang,
-        subtitleFontSize
+        subtitleFontSize: subtitleStyle.fontSize,
+        subtitleStyle
       };
     }
   } catch {

@@ -27,6 +27,7 @@ import { AdShieldMode, DomainMirror, UserVaultAccount } from '../../server';
 import {
   DEFAULT_UI_PREFERENCES,
   SUBTITLE_LANGUAGE_PRESETS,
+  SubtitleAppearance,
   SubtitleFontSize,
   UI_LANGUAGE_OPTIONS,
   UI_STRINGS,
@@ -39,6 +40,7 @@ import { ApkAutoUpdateCard } from './ApkAutoUpdateCard';
 import { CloudUserSummary, DeviceSyncView } from './DeviceSyncView';
 import { DomainManagerView } from './DomainManagerView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SubtitleStyleEditor } from './SubtitleStyleEditor';
 import { TraktConnectCard, TraktPullResult } from './TraktConnectCard';
 import { usePWAInstall, WEB_APP_VERSION } from '../hooks/usePWAInstall';
 import { APP_CHANGELOG } from '../data/changelog';
@@ -233,7 +235,19 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
   const handleSelectSubtitleFontSize = (size: SubtitleFontSize) => {
     onUpdateUiPrefs({
       ...uiPrefs,
-      subtitleFontSize: size
+      subtitleFontSize: size,
+      subtitleStyle: {
+        ...uiPrefs.subtitleStyle,
+        fontSize: size
+      }
+    });
+  };
+
+  const handleUpdateSubtitleStyle = (nextStyle: SubtitleAppearance) => {
+    onUpdateUiPrefs({
+      ...uiPrefs,
+      subtitleFontSize: nextStyle.fontSize,
+      subtitleStyle: nextStyle
     });
   };
 
@@ -482,6 +496,13 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                 {opt.label}
               </button>
             ))}
+          </div>
+          <div className="pt-3 border-t border-slate-800/80">
+            <SubtitleStyleEditor
+              value={uiPrefs.subtitleStyle}
+              onChange={handleUpdateSubtitleStyle}
+              isTvMode
+            />
           </div>
         </section>
 
@@ -781,6 +802,14 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Full Visual Subtitle Appearance Editor (Web, Android Mobile & Fire TV) */}
+            <div className="pt-4 border-t border-slate-800/80">
+              <SubtitleStyleEditor
+                value={uiPrefs.subtitleStyle}
+                onChange={handleUpdateSubtitleStyle}
+              />
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">{t.subHonestNote}</p>

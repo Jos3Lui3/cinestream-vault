@@ -10,12 +10,39 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.26',
+    versionCode: 25,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Editor visual de subtítulos unificado en Web, Android móvil (pantalla completa) y Fire TV Stick',
+    isCurrent: true,
+    highlights: [
+      'Nuevo Editor visual de subtítulos con vista previa de cine en vivo y 4 estilos rápidos de un toque (Cine Clásico, Amarillo TV, Alto Contraste y Minimalista).',
+      'Personaliza color de letra (Blanco, Amarillo cine, Ámbar, Cian, Verde), fondo (Oscuro 80%, Sólido 96%, Suave 45% o Sin fondo), tamaño (Normal, Grande, TV Gigante), tipografía (Moderna, Clásica, Mono), sombra/borde fuerte y posición en pantalla (Abajo, Elevado o Arriba).',
+      'Disponible tanto en Ajustes (Web, móvil y Modo TV) como en vivo dentro del reproductor con el botón «Estilo visual», y sincronizado automáticamente por código QR entre móvil y TV.',
+      'En Android móvil el estilo elegido se aplica en vivo también sobre la pantalla completa nativa, y en Fire TV Stick se aplica al reproductor nativo y añade controles rápidos de Color, Fondo y Posición directo dentro del menú CC del control remoto.',
+      'Requiere publicar la Web y recompilar el APK v1.0.26 (código 25) en GitHub Actions para aplicar los estilos personalizados en pantalla completa nativa de Android y en el reproductor del Fire TV.',
+    ],
+  },
+  {
+    version: '1.0.25.1',
+    versionCode: 24,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Traductor progresivo por bloques livianos (adiós error HTML en películas largas) y pulido móvil',
+    highlights: [
+      'Corregido el error «Unexpected token <» al traducir películas largas de más de 1,500 líneas: ahora el traductor envía bloques livianos (~6 KB) empezando exactamente por el minuto que estás viendo para activar los subtítulos traducidos en ~1 segundo mientras completa el resto de la película en segundo plano con progreso en vivo.',
+      'Reintento automático ante cortes momentáneos y mensajes claros en español si un servidor tarda en responder.',
+      'Pulido visual en teléfonos Android: las filas de OpenSubtitles ya no se enciman con el botón «Usar flotante» y se actualizó el texto guía del panel.',
+      'Actualización 100% Web: solo pulsa Publicar sin volver a compilar el APK.',
+    ],
+  },
+  {
     version: '1.0.25',
     versionCode: 24,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Subtítulos flotantes instantáneos en Web y pantalla completa Android + Traductor de película completa + Dominios dinámicos en APK',
-    isCurrent: true,
     highlights: [
       'Selector de subtítulos reconstruido en Android móvil y Web: ahora cada pista de OpenSubtitles se activa al instante como subtítulo flotante sin cortar, pausar ni recargar el reproductor de El Sitio, y al cambiar entre versiones ya probadas el cambio es inmediato.',
       'Subtítulos flotantes nativos en pantalla completa en Android móvil y tablets: las líneas aparecen centradas sobre el video horizontal sin bloquear gestos ni controles, con ajuste de tamaño (A / A+ / TV) y sincronización fina (-0.5s / +0.5s).',

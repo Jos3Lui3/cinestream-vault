@@ -13,6 +13,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Palette,
   Pause,
   Play,
   RefreshCw,
@@ -35,6 +36,7 @@ import {
 } from '../data/imdbCatalog';
 import { MovieSaga, sagaEntryToMediaItem } from '../data/movieSagas';
 import { buildSeriesEpisodeIndex, searchSeriesEpisodes } from '../utils/episodeIndex';
+import { DEFAULT_SUBTITLE_APPEARANCE, SubtitleAppearance } from '../utils/i18n';
 import {
   parseSrtOrVtt,
   serializeCuesToSrt,
@@ -45,6 +47,7 @@ import { readFastCache, writeFastCache } from '../utils/localCache';
 import { AdShieldMode, DomainMirror, WatchProgressEntry } from '../../server';
 import { SimilarTitlesSection } from './SimilarTitlesSection';
 import { MediaPoster } from './MediaPoster';
+import { getSubtitleOverlayPresentation, SubtitleStyleEditor } from './SubtitleStyleEditor';
 
 interface CinemaPlayerModalProps {
   item: MediaItem;
@@ -71,6 +74,8 @@ interface CinemaPlayerModalProps {
   defaultSubtitleLang?: string;
   defaultDsLang?: string;
   defaultSubFontSize?: 'normal' | 'large' | 'tv';
+  subtitleStyle?: SubtitleAppearance;
+  onChangeSubtitleStyle?: (next: SubtitleAppearance) => void;
   catalog?: MediaItem[];
   sagas?: MovieSaga[];
   onSelectSimilarMedia?: (nextItem: MediaItem) => void;
@@ -123,6 +128,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   defaultSubtitleLang = 'Español',
   defaultDsLang = 'es,en',
   defaultSubFontSize = 'large',
+  subtitleStyle,
+  onChangeSubtitleStyle,
   catalog = [],
   sagas,
   onSelectSimilarMedia,
@@ -174,6 +181,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const latestPreciseElapsedSecRef = useRef<number>(elapsedSeconds);
   const loadedSubTracksCacheRef = useRef<Map<string, SubtitleTrack>>(new Map());
   const lastMobileFsSubRef = useRef<string>('');
+  const translationJobIdRef = useRef<number>(0);
   const seasonRef = useRef<number>(season);
   seasonRef.current = season;
   const episodeRef = useRef<number>(episode);
@@ -201,7 +209,34 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [subClockRunning, setSubClockRunning] = useState<boolean>(false);
   const [subClockSeconds, setSubClockSeconds] = useState<number>(0);
   const [subOffsetSeconds, setSubOffsetSeconds] = useState<number>(0);
-  const [subFontSize, setSubFontSize] = useState<'normal' | 'large' | 'tv'>(defaultSubFontSize);
+  const [activeSubStyle, setActiveSubStyle] = useState<SubtitleAppearance>(() =>
+    subtitleStyle
+      ? { ...subtitleStyle }
+      : { ...DEFAULT_SUBTITLE_APPEARANCE, fontSize: defaultSubFontSize }
+  );
+  const [showSubStyleEditor, setShowSubStyleEditor] = useState<boolean>(false);
+  const subFontSize = activeSubStyle.fontSize;
+
+  useEffect(() => {
+    if (subtitleStyle) {
+      setActiveSubStyle(subtitleStyle);
+    }
+  }, [subtitleStyle]);
+
+  const handleApplySubStyle = (next: SubtitleAppearance) => {
+    setActiveSubStyle(next);
+    onChangeSubtitleStyle?.(next);
+    try {
+      window.CineStreamNative?.setSubtitleStyle?.(JSON.stringify(next));
+    } catch {
+      // Ignore bridge error
+    }
+  };
+
+  const setSubFontSize = (sz: 'normal' | 'large' | 'tv') => {
+    handleApplySubStyle({ ...activeSubStyle, fontSize: sz });
+  };
+
   const [targetTranslateLang, setTargetTranslateLang] = useState<string>(defaultSubtitleLang);
   const [isTranslatingSubs, setIsTranslatingSubs] = useState<boolean>(false);
   const [subStatusMsg, setSubStatusMsg] = useState<string | null>(null);
@@ -810,58 +845,181 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   const handleTranslateActiveSubtitle = async () => {
     if (!activeSubTrack || activeSubTrack.cues.length === 0) return;
+
+    const sourceTrack = activeSubTrack;
+    const totalCues = sourceTrack.cues.length;
+    const translatedId = `${sourceTrack.id}-tr-${targetTranslateLang.toLowerCase()}`;
+    const cachedTranslated = loadedSubTracksCacheRef.current.get(translatedId);
+    if (cachedTranslated) {
+      activateFloatingSubtitleTrack(
+        cachedTranslated,
+        `Traducción a ${targetTranslateLang} lista desde caché (${cachedTranslated.cues.length} líneas).`
+      );
+      return;
+    }
+
+    const jobId = ++translationJobIdRef.current;
     setIsTranslatingSubs(true);
     setSubErrorMsg(null);
     setSubStatusMsg(
-      `Traduciendo pista completa (${activeSubTrack.cues.length} líneas) a ${targetTranslateLang}...`
+      `Traduciendo pista completa (0/${totalCues} líneas) a ${targetTranslateLang}...`
     );
 
-    try {
+    const CHUNK_SIZE = 160;
+    const chunks: Array<{ start: number; end: number }> = [];
+    for (let start = 0; start < totalCues; start += CHUNK_SIZE) {
+      chunks.push({ start, end: Math.min(totalCues, start + CHUNK_SIZE) });
+    }
+
+    // Prioritize the chunk covering the current playback timestamp so subtitles appear in ~1s right where the user is watching
+    const currentSec = getCurrentSubtitleClockSec(0);
+    let priorityChunkIdx = 0;
+    if (currentSec > 0) {
+      const cueIdxAtNow = sourceTrack.cues.findIndex(c => c.endSeconds >= currentSec);
+      if (cueIdxAtNow >= 0) {
+        priorityChunkIdx = Math.floor(cueIdxAtNow / CHUNK_SIZE);
+      }
+    }
+    const orderedChunks = [
+      chunks[priorityChunkIdx],
+      ...chunks.filter((_, idx) => idx !== priorityChunkIdx)
+    ];
+
+    const workingCues: SubtitleCue[] = sourceTrack.cues.map(c => ({ ...c }));
+    let completedLines = 0;
+    let totalTranslatedOk = 0;
+    let activatedLive = false;
+
+    const buildProgressTrack = (): SubtitleTrack => ({
+      ...sourceTrack,
+      id: translatedId,
+      label: `${sourceTrack.label} [${targetTranslateLang}]`,
+      language: targetTranslateLang,
+      langCode: targetTranslateLang.toLowerCase().startsWith('es') ? 'es' : sourceTrack.langCode,
+      cues: workingCues.map(c => ({ ...c })),
+      isTranslated: true
+    });
+
+    const translateOneChunk = async (
+      chunk: { start: number; end: number },
+      attempt = 0
+    ): Promise<number> => {
+      const sliceTexts = sourceTrack.cues.slice(chunk.start, chunk.end).map(c => c.text);
       const res = await fetch('/api/subtitles/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cues: activeSubTrack.cues,
+          texts: sliceTexts,
           targetLanguage: targetTranslateLang,
           mediaTitle: item.title
         })
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Error al traducir los subtítulos');
+      const rawBody = await res.text();
+      let data: {
+        translatedTexts?: string[];
+        translatedCount?: number;
+        error?: string;
+      } | null = null;
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+        data = null;
       }
 
-      if (Array.isArray(data.translatedCues)) {
-        const translatedTrack: SubtitleTrack = {
-          ...activeSubTrack,
-          id: `${activeSubTrack.id}-tr-${targetTranslateLang.toLowerCase()}`,
-          label: `${activeSubTrack.label} [${targetTranslateLang}]`,
-          language: targetTranslateLang,
-          langCode: targetTranslateLang.toLowerCase().startsWith('es') ? 'es' : activeSubTrack.langCode,
-          cues: data.translatedCues,
-          isTranslated: true
-        };
-        loadedSubTracksCacheRef.current.set(translatedTrack.id, translatedTrack);
-        const translatedCount =
-          typeof data.translatedCount === 'number'
-            ? data.translatedCount
-            : data.translatedCues.length;
-        const totalCount =
-          typeof data.totalCount === 'number' ? data.totalCount : data.translatedCues.length;
-        activateFloatingSubtitleTrack(
-          translatedTrack,
-          `Traducción completa a ${targetTranslateLang} lista (${translatedCount}/${totalCount} líneas) y activada como subtítulo flotante sin reiniciar el video.`
+      if (!res.ok || !data || !Array.isArray(data.translatedTexts)) {
+        if (attempt < 1) {
+          await new Promise(resolve => window.setTimeout(resolve, 450));
+          return translateOneChunk(chunk, attempt + 1);
+        }
+        throw new Error(
+          data?.error ||
+            `El servidor tardó demasiado en traducir este bloque (HTTP ${res.status}). Intenta de nuevo.`
         );
       }
+
+      for (let i = 0; i < data.translatedTexts.length; i++) {
+        const targetPos = chunk.start + i;
+        if (targetPos < workingCues.length && data.translatedTexts[i]) {
+          workingCues[targetPos] = {
+            ...workingCues[targetPos],
+            text: data.translatedTexts[i]
+          };
+        }
+      }
+      return typeof data.translatedCount === 'number'
+        ? data.translatedCount
+        : data.translatedTexts.length;
+    };
+
+    try {
+      // Step 1: Translate priority chunk first so floating subtitles activate immediately (~1s)
+      const firstChunk = orderedChunks[0];
+      const firstOk = await translateOneChunk(firstChunk);
+      if (jobId !== translationJobIdRef.current) return;
+
+      completedLines += firstChunk.end - firstChunk.start;
+      totalTranslatedOk += firstOk;
+      const firstTrack = buildProgressTrack();
+      activatedLive = true;
+
+      if (orderedChunks.length === 1) {
+        loadedSubTracksCacheRef.current.set(translatedId, firstTrack);
+        activateFloatingSubtitleTrack(
+          firstTrack,
+          `Traducción completa a ${targetTranslateLang} lista (${totalTranslatedOk}/${totalCues} líneas) y activada como subtítulo flotante.`
+        );
+        return;
+      }
+
+      activateFloatingSubtitleTrack(
+        firstTrack,
+        `Subtítulos en ${targetTranslateLang} ya activos (${completedLines}/${totalCues} líneas traducidas, completando el resto...)`
+      );
+
+      // Step 2: Translate remaining chunks in pairs (fast, tiny ~6KB payloads, zero timeouts)
+      const rest = orderedChunks.slice(1);
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < rest.length) {
+          const nextChunk = rest[cursor++];
+          if (jobId !== translationJobIdRef.current) return;
+          const okCount = await translateOneChunk(nextChunk);
+          if (jobId !== translationJobIdRef.current) return;
+          completedLines += nextChunk.end - nextChunk.start;
+          totalTranslatedOk += okCount;
+          const updatedTrack = buildProgressTrack();
+          setActiveSubTrack(updatedTrack);
+          const pct = Math.min(99, Math.round((completedLines / totalCues) * 100));
+          setSubStatusMsg(
+            `Subtítulos en ${targetTranslateLang} activos · completando película (${completedLines}/${totalCues} · ${pct}%)...`
+          );
+        }
+      };
+
+      await Promise.all([runWorker(), runWorker()]);
+      if (jobId !== translationJobIdRef.current) return;
+
+      const finalTrack = buildProgressTrack();
+      loadedSubTracksCacheRef.current.set(translatedId, finalTrack);
+      setActiveSubTrack(finalTrack);
+      setSubStatusMsg(
+        `Traducción completa a ${targetTranslateLang} lista (${totalTranslatedOk}/${totalCues} líneas) y activada como subtítulo flotante sin reiniciar el video.`
+      );
     } catch (err: unknown) {
+      if (jobId !== translationJobIdRef.current) return;
+      if (!activatedLive) {
+        setSubStatusMsg(null);
+      }
       setSubErrorMsg(
         err instanceof Error
           ? err.message
           : 'No se pudo completar la traducción automática.'
       );
     } finally {
-      setIsTranslatingSubs(false);
+      if (jobId === translationJobIdRef.current) {
+        setIsTranslatingSubs(false);
+      }
     }
   };
 
@@ -1733,11 +1891,13 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const nativeSubRawCacheRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
+    translationJobIdRef.current += 1;
     nativeSubRawCacheRef.current.clear();
     loadedSubTracksCacheRef.current.clear();
     setAvailableSubtitles([]);
     setActiveSubTrack(null);
     setShowFloatingSubOverlay(false);
+    setIsTranslatingSubs(false);
     setSubOffsetSeconds(0);
     setSubStatusMsg(null);
     setSubErrorMsg(null);
@@ -1746,6 +1906,9 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       lastMobileFsSubRef.current = '';
       window.CineStreamNative?.setMobileFullscreenSubtitle?.('', 'large');
     }
+    return () => {
+      translationJobIdRef.current += 1;
+    };
   }, [item.imdbId, season, episode, isTvMode]);
 
   useEffect(() => {
@@ -2561,22 +2724,20 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             />
           )}
 
-          {/* Optional Click-Through Floating Subtitle Line (ONLY shown when user explicitly turns it on AND a cue is active) */}
-          {showFloatingSubOverlay && currentActiveCue && (
-            <div className="absolute bottom-14 left-4 right-4 z-10 flex justify-center pointer-events-none">
-              <div
-                className={`max-w-3xl px-4 py-2 rounded-lg bg-black/80 text-center text-amber-50 font-sans font-semibold shadow-2xl whitespace-pre-line ${
-                  subFontSize === 'tv'
-                    ? 'text-xl sm:text-3xl leading-snug'
-                    : subFontSize === 'large'
-                    ? 'text-base sm:text-xl leading-snug'
-                    : 'text-sm sm:text-base leading-normal'
-                }`}
-              >
-                {currentActiveCue.text}
+          {/* Optional Click-Through Floating Subtitle Line (styled by user's SubtitleAppearance editor) */}
+          {showFloatingSubOverlay && currentActiveCue && (() => {
+            const subStyle = getSubtitleOverlayPresentation(activeSubStyle, false);
+            return (
+              <div className={subStyle.wrapperClassName}>
+                <div
+                  className={subStyle.boxClassName}
+                  style={subStyle.textShadow ? { textShadow: subStyle.textShadow } : undefined}
+                >
+                  {currentActiveCue.text}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* «¿Sigues viendo?» Inactivity Guard Overlay (pauses series binge & lets screen sleep after 30s) */}
           {isStillWatchingOpen && (
@@ -3311,10 +3472,10 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               <Captions className="w-5 h-5 text-amber-400 shrink-0" />
               <div>
                 <h3 className="font-display text-sm sm:text-base font-semibold text-slate-100">
-                  Traductor de Subtítulos IA (Respaldo si El Sitio no tiene Español)
+                  Subtítulos Flotantes y Traductor Completo
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Usa primero el botón <strong>CC</strong> nativo del reproductor. Si solo hay subtítulos en inglés, elige una pista aquí, tradúcela al español y pulsa <strong>Inyectar en El Sitio</strong>.
+                  Elige cualquier versión de OpenSubtitles para activarla al instante como <strong>subtítulo flotante</strong> sin cortar el video, o tradúcela completa al idioma que quieras.
                 </p>
               </div>
             </div>
@@ -3376,21 +3537,19 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   return (
                     <div
                       key={sub.id}
-                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition-colors ${
                         isLoaded
                           ? 'bg-amber-500/15 border-amber-500 text-slate-100'
                           : 'bg-slate-950/80 border-slate-800/90 text-slate-300'
                       }`}
                     >
-                      <div className="min-w-0">
+                      <div className="flex-1 min-w-0">
                         <p className="text-xs font-semibold text-slate-100 truncate">
                           {sub.label}
                         </p>
-                        <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
-                          <span>{sub.language}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{sub.source}</span>
-                        </div>
+                        <p className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                          {sub.language} · {sub.source}
+                        </p>
                       </div>
                       <button
                         type="button"
@@ -3497,6 +3656,19 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => setShowSubStyleEditor(prev => !prev)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                        showSubStyleEditor
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
+                      }`}
+                    >
+                      <Palette className={`w-3.5 h-3.5 ${showSubStyleEditor ? 'text-slate-950' : 'text-amber-400'}`} />
+                      <span>Estilo visual</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={handleDownloadActiveSrt}
                       className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs flex items-center gap-1.5"
                     >
@@ -3557,14 +3729,47 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                     </div>
                   )}
 
+                  {showSubStyleEditor && (
+                    <div className="pt-3 border-t border-slate-800/80">
+                      <SubtitleStyleEditor
+                        value={activeSubStyle}
+                        onChange={handleApplySubStyle}
+                        compact
+                      />
+                    </div>
+                  )}
+
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     Los subtítulos flotantes cambian al instante sin cortar ni recargar el video y también aparecen en pantalla completa. Si ves doble subtítulo, apaga <strong>CC</strong> dentro de El Sitio.
                   </p>
                 </>
               ) : (
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Elige cualquier versión de la lista para activarla al instante como <strong>subtítulo flotante</strong> sin reiniciar el video, o selecciona una pista en inglés para traducir la película o episodio completo a tu idioma.
-                </p>
+                <div className="flex flex-col gap-3">
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Elige cualquier versión de la lista para activarla al instante como <strong>subtítulo flotante</strong> sin reiniciar el video, o selecciona una pista en inglés para traducir la película o episodio completo a tu idioma.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowSubStyleEditor(prev => !prev)}
+                    className={`w-fit min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                      showSubStyleEditor
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
+                    }`}
+                  >
+                    <Palette className={`w-3.5 h-3.5 ${showSubStyleEditor ? 'text-slate-950' : 'text-amber-400'}`} />
+                    <span>{showSubStyleEditor ? 'Ocultar editor visual' : 'Personalizar color, fondo y tamaño'}</span>
+                  </button>
+                  {showSubStyleEditor && (
+                    <div className="pt-3 border-t border-slate-800/80">
+                      <SubtitleStyleEditor
+                        value={activeSubStyle}
+                        onChange={handleApplySubStyle}
+                        compact
+                      />
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

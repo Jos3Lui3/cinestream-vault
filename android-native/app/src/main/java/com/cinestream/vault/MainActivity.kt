@@ -74,6 +74,11 @@ class MainActivity : AppCompatActivity() {
     private var mobileFsSubtitleView: TextView? = null
     private var activeMobileFsSubtitleText: String = ""
     private var activeMobileFsSubtitleSize: String = "large"
+    private var activeMobileFsSubColor: String = "white"
+    private var activeMobileFsSubBg: String = "dark"
+    private var activeMobileFsSubFont: String = "sans"
+    private var activeMobileFsSubEdge: String = "shadow"
+    private var activeMobileFsSubPos: String = "bottom"
     private var activeMobileFsPromptType: String = ""
     private var activeMobileFsTargetSec: Int = 0
     private var activeMobileFsImdbId: String = ""
@@ -1834,15 +1839,6 @@ class MainActivity : AppCompatActivity() {
             isFocusable = false
             elevation = dp(11).toFloat()
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#FFFBEB"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            typeface = Typeface.DEFAULT_BOLD
-            setShadowLayer(4f, 0f, 2f, Color.BLACK)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(215, 0, 0, 0))
-                cornerRadius = dp(10).toFloat()
-            }
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1852,6 +1848,77 @@ class MainActivity : AppCompatActivity() {
                 rightMargin = dp(28)
                 bottomMargin = dp(24)
             }
+        }.also {
+            applyMobileFsSubtitleStyleToView(it)
+        }
+    }
+
+    private fun applyMobileFsSubtitleStyleToView(view: TextView) {
+        val colorHex = when (activeMobileFsSubColor) {
+            "yellow" -> "#FDE047"
+            "amber" -> "#FBBF24"
+            "cyan" -> "#67E8F9"
+            "green" -> "#86EFAC"
+            else -> "#FFFFFF"
+        }
+        view.setTextColor(Color.parseColor(colorHex))
+
+        val spSize = when (activeMobileFsSubtitleSize) {
+            "normal" -> 15f
+            "tv" -> 22f
+            else -> 18f
+        }
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize)
+
+        view.typeface = when (activeMobileFsSubFont) {
+            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            else -> Typeface.DEFAULT_BOLD
+        }
+
+        when (activeMobileFsSubEdge) {
+            "outline" -> view.setShadowLayer(8f, 0f, 0f, Color.BLACK)
+            "none" -> view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            else -> view.setShadowLayer(4f, 0f, 2f, Color.BLACK)
+        }
+
+        val bgColor = when (activeMobileFsSubBg) {
+            "solid" -> Color.argb(245, 0, 0, 0)
+            "subtle" -> Color.argb(115, 0, 0, 0)
+            "none" -> Color.TRANSPARENT
+            else -> Color.argb(215, 0, 0, 0)
+        }
+        if (activeMobileFsSubBg == "none") {
+            view.background = null
+            view.setPadding(dp(8), dp(4), dp(8), dp(4))
+        } else {
+            view.background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(10).toFloat()
+            }
+            view.setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+
+        val lp = view.layoutParams as? FrameLayout.LayoutParams
+        if (lp != null) {
+            when (activeMobileFsSubPos) {
+                "top" -> {
+                    lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    lp.topMargin = dp(22)
+                    lp.bottomMargin = 0
+                }
+                "raised" -> {
+                    lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    lp.topMargin = 0
+                    lp.bottomMargin = dp(68)
+                }
+                else -> {
+                    lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    lp.topMargin = 0
+                    lp.bottomMargin = dp(24)
+                }
+            }
+            view.layoutParams = lp
         }
     }
 
@@ -1870,16 +1937,50 @@ class MainActivity : AppCompatActivity() {
         if (isFireOrAndroidTv) return
         val cleanText = text.trim()
         activeMobileFsSubtitleText = cleanText
-        activeMobileFsSubtitleSize = sizeMode.trim().lowercase()
-        val view = mobileFsSubtitleView ?: return
-        val spSize = when (activeMobileFsSubtitleSize) {
-            "normal" -> 15f
-            "tv" -> 22f
-            else -> 18f
+        val cleanSize = sizeMode.trim().lowercase()
+        if (cleanSize == "normal" || cleanSize == "large" || cleanSize == "tv") {
+            activeMobileFsSubtitleSize = cleanSize
         }
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize)
+        val view = mobileFsSubtitleView ?: return
+        applyMobileFsSubtitleStyleToView(view)
         view.text = cleanText
         refreshMobileFsSubtitleVisibility()
+    }
+
+    private fun updateSubtitleStyleFromJson(styleJson: String) {
+        val trimmed = styleJson.trim()
+        if (trimmed.isEmpty()) return
+        try {
+            val obj = JSONObject(trimmed)
+            val fontSize = obj.optString("fontSize", "").trim().lowercase()
+            if (fontSize == "normal" || fontSize == "large" || fontSize == "tv") {
+                activeMobileFsSubtitleSize = fontSize
+            }
+            val textColor = obj.optString("textColor", "").trim().lowercase()
+            if (textColor in listOf("white", "yellow", "amber", "cyan", "green")) {
+                activeMobileFsSubColor = textColor
+            }
+            val bgStyle = obj.optString("bgStyle", "").trim().lowercase()
+            if (bgStyle in listOf("dark", "solid", "subtle", "none")) {
+                activeMobileFsSubBg = bgStyle
+            }
+            val fontFamily = obj.optString("fontFamily", "").trim().lowercase()
+            if (fontFamily in listOf("sans", "serif", "mono")) {
+                activeMobileFsSubFont = fontFamily
+            }
+            val edgeStyle = obj.optString("edgeStyle", "").trim().lowercase()
+            if (edgeStyle in listOf("shadow", "outline", "none")) {
+                activeMobileFsSubEdge = edgeStyle
+            }
+            val position = obj.optString("position", "").trim().lowercase()
+            if (position in listOf("bottom", "raised", "top")) {
+                activeMobileFsSubPos = position
+            }
+            mobileFsSubtitleView?.let { applyMobileFsSubtitleStyleToView(it) }
+            nativeTvPlayer?.applySubtitleStyleJson(trimmed)
+        } catch (_: Exception) {
+            // Keep existing subtitle style on malformed JSON
+        }
     }
 
     private fun updateDynamicAllowedDomains(domainsJson: String) {
@@ -2466,6 +2567,14 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isTrustedCurrentWebPage()) return@runOnUiThread
                 updateMobileFsSubtitle(text, sizeMode)
+            }
+        }
+
+        @JavascriptInterface
+        fun setSubtitleStyle(styleJson: String) {
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                updateSubtitleStyleFromJson(styleJson)
             }
         }
 
