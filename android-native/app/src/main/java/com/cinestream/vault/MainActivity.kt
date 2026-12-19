@@ -47,6 +47,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -54,6 +55,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -69,9 +71,14 @@ class MainActivity : AppCompatActivity() {
     private var mobileFsTitleView: TextView? = null
     private var mobileFsActionBtn: TextView? = null
     private var mobileFsDismissBtn: TextView? = null
+    private var mobileFsSubtitleView: TextView? = null
+    private var activeMobileFsSubtitleText: String = ""
+    private var activeMobileFsSubtitleSize: String = "large"
     private var activeMobileFsPromptType: String = ""
     private var activeMobileFsTargetSec: Int = 0
     private var activeMobileFsImdbId: String = ""
+    private val dynamicTrustedEmbedHosts: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap())
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -399,6 +406,8 @@ class MainActivity : AppCompatActivity() {
             "jwpcdn.com",
             "jwpsrv.com",
             "vidsrc.sh",
+            "vidsrc2.ru",
+            "vidsrc.ir",
             "vidsrc.icu",
             "vidsrc.cc",
             "vidsrc.xyz",
@@ -615,6 +624,10 @@ class MainActivity : AppCompatActivity() {
 
         rootContainer.addView(fullscreenContainer)
         if (!isFireOrAndroidTv) {
+            val fsSubtitle = buildMobileFullscreenSubtitleView()
+            mobileFsSubtitleView = fsSubtitle
+            rootContainer.addView(fsSubtitle)
+
             val fsOverlay = buildMobileFullscreenPromptOverlay()
             mobileFsOverlayCard = fsOverlay
             rootContainer.addView(fsOverlay)
@@ -741,7 +754,8 @@ class MainActivity : AppCompatActivity() {
         if (baseHost.isNotEmpty() && (host == baseHost || host.endsWith(".$baseHost"))) {
             return true
         }
-        return SAFE_WHITELIST_HOSTS.any { host == it || host.endsWith(".$it") }
+        return SAFE_WHITELIST_HOSTS.any { host == it || host.endsWith(".$it") } ||
+            dynamicTrustedEmbedHosts.any { host == it || host.endsWith(".$it") }
     }
 
     private fun isBlockedAdHost(host: String): Boolean {
@@ -1048,7 +1062,8 @@ class MainActivity : AppCompatActivity() {
             host.contains("autoembed") ||
             host.contains("multiembed") ||
             host.contains("superembed") ||
-            host.contains("vidlink")
+            host.contains("vidlink") ||
+            dynamicTrustedEmbedHosts.any { host == it || host.endsWith(".$it") }
         if (!looksLikeEmbed) return null
 
         var conn: HttpURLConnection? = null
@@ -1484,6 +1499,7 @@ class MainActivity : AppCompatActivity() {
                 setScreenWakeLock(true)
                 if (!isFireOrAndroidTv) {
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    refreshMobileFsSubtitleVisibility()
                     refreshMobileFsOverlayVisibility()
                 }
                 enterImmersiveMode()
@@ -1692,6 +1708,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun exitCustomFullscreen() {
         if (customView == null) return
+        mobileFsSubtitleView?.visibility = View.GONE
         mobileFsOverlayCard?.visibility = View.GONE
         fullscreenContainer.removeAllViews()
         fullscreenContainer.visibility = View.GONE
@@ -1808,6 +1825,90 @@ class MainActivity : AppCompatActivity() {
         card.addView(title)
         card.addView(actionsRow)
         return card
+    }
+
+    private fun buildMobileFullscreenSubtitleView(): TextView {
+        return TextView(this).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            elevation = dp(11).toFloat()
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#FFFBEB"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(4f, 0f, 2f, Color.BLACK)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(215, 0, 0, 0))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                leftMargin = dp(28)
+                rightMargin = dp(28)
+                bottomMargin = dp(24)
+            }
+        }
+    }
+
+    private fun refreshMobileFsSubtitleVisibility() {
+        val view = mobileFsSubtitleView ?: return
+        if (!isFireOrAndroidTv && customView != null && activeMobileFsSubtitleText.isNotBlank()) {
+            view.visibility = View.VISIBLE
+            view.bringToFront()
+            mobileFsOverlayCard?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+        } else {
+            view.visibility = View.GONE
+        }
+    }
+
+    private fun updateMobileFsSubtitle(text: String, sizeMode: String) {
+        if (isFireOrAndroidTv) return
+        val cleanText = text.trim()
+        activeMobileFsSubtitleText = cleanText
+        activeMobileFsSubtitleSize = sizeMode.trim().lowercase()
+        val view = mobileFsSubtitleView ?: return
+        val spSize = when (activeMobileFsSubtitleSize) {
+            "normal" -> 15f
+            "tv" -> 22f
+            else -> 18f
+        }
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize)
+        view.text = cleanText
+        refreshMobileFsSubtitleVisibility()
+    }
+
+    private fun updateDynamicAllowedDomains(domainsJson: String) {
+        val trimmed = domainsJson.trim()
+        if (trimmed.isEmpty()) return
+        try {
+            val arr = JSONArray(trimmed)
+            val parsed = HashSet<String>()
+            val domainRegex = Regex("^[a-z0-9.-]+\\.[a-z]{2,}$")
+            val maxItems = minOf(arr.length(), 40)
+            for (i in 0 until maxItems) {
+                val host = arr.optString(i, "")
+                    .trim()
+                    .lowercase()
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore("/")
+                    .substringBefore(":")
+                if (host.length in 4..90 && domainRegex.matches(host)) {
+                    parsed.add(host)
+                }
+            }
+            if (parsed.isNotEmpty()) {
+                dynamicTrustedEmbedHosts.clear()
+                dynamicTrustedEmbedHosts.addAll(parsed)
+            }
+        } catch (_: Exception) {
+            // Keep existing allowlist on malformed payload
+        }
     }
 
     private fun refreshMobileFsOverlayVisibility() {
@@ -2356,6 +2457,23 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isTrustedCurrentWebPage()) return@runOnUiThread
                 updateMobileFsPromptFromJson(promptJson)
+            }
+        }
+
+        @JavascriptInterface
+        fun setMobileFullscreenSubtitle(text: String, sizeMode: String) {
+            if (isFireOrAndroidTv) return
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                updateMobileFsSubtitle(text, sizeMode)
+            }
+        }
+
+        @JavascriptInterface
+        fun setDynamicAllowedDomains(domainsJson: String) {
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                updateDynamicAllowedDomains(domainsJson)
             }
         }
 

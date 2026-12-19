@@ -432,7 +432,12 @@ async function fetchOfficialVidsrcDirectory(
 async function syncMirrorsWithOfficialDirectory(
   store: ServerStore,
   forceRefresh = false
-): Promise<{ store: ServerStore; liveDomains: string[]; syncedFromDirectory: boolean }> {
+): Promise<{
+  store: ServerStore;
+  liveDomains: string[];
+  retiredDomains: string[];
+  syncedFromDirectory: boolean;
+}> {
   const dir = await fetchOfficialVidsrcDirectory(forceRefresh);
   const liveDomains = dir?.live?.length ? dir.live : ['vidsrc.sh', 'vidsrc2.ru', 'vidsrc.ir'];
   const retiredSet = new Set<string>([...LEGACY_RETIRED_DOMAINS, ...(dir?.retired || [])]);
@@ -514,7 +519,12 @@ async function syncMirrorsWithOfficialDirectory(
     saveStore(store);
   }
 
-  return { store, liveDomains, syncedFromDirectory: Boolean(dir) };
+  return {
+    store,
+    liveDomains,
+    retiredDomains: Array.from(retiredSet),
+    syncedFromDirectory: Boolean(dir)
+  };
 }
 
 // Shared SSRF Guard, Safe Public Fetch & Bounded Body Reader (used across all outbound proxy/probe routes)
@@ -920,16 +930,15 @@ async function startServer() {
   // 1. Domain Health & Automatic Official Directory Sync API (vidsrc-domains.me)
   app.get('/api/domains/status', async (_req: Request, res: Response) => {
     const store = loadStore();
-    const { syncedFromDirectory, liveDomains } = await syncMirrorsWithOfficialDirectory(
-      store,
-      false
-    );
+    const { syncedFromDirectory, liveDomains, retiredDomains } =
+      await syncMirrorsWithOfficialDirectory(store, false);
     res.json({
       mirrors: store.mirrors,
       activeDomain: store.activeDomain,
       autoUpdateEnabled: store.autoUpdateEnabled,
       lastGlobalProbeAt: store.lastGlobalProbeAt,
       officialLiveDomains: liveDomains,
+      retiredDomains,
       syncedFromDirectory
     });
   });
@@ -939,10 +948,8 @@ async function startServer() {
     const { autoPromote } = req.body as { autoPromote?: boolean };
 
     // Always pull fresh Live/Dead status from vidsrc-domains.me before latency probing
-    const { liveDomains, syncedFromDirectory } = await syncMirrorsWithOfficialDirectory(
-      store,
-      true
-    );
+    const { liveDomains, retiredDomains, syncedFromDirectory } =
+      await syncMirrorsWithOfficialDirectory(store, true);
 
     const probedMirrors = await Promise.all(store.mirrors.map(m => probeMirrorDomain(m)));
     let nextActive = store.activeDomain;
@@ -986,6 +993,7 @@ async function startServer() {
       autoUpdateEnabled: store.autoUpdateEnabled,
       lastGlobalProbeAt: store.lastGlobalProbeAt,
       officialLiveDomains: liveDomains,
+      retiredDomains,
       syncedFromDirectory
     });
   });
@@ -1583,9 +1591,14 @@ async function startServer() {
     return null;
   };
 
-  // 4. AI / Fast Subtitle & Comment Translation Endpoint
+  const translatedSubtitlesCache = new Map<
+    string,
+    { expiresAt: number; translatedCues: Array<{ id: number; startTime: string; endTime: string; startSeconds: number; endSeconds: number; text: string }> }
+  >();
+
+  // 4. Full-Track Subtitle & Comment Translation Endpoint (translates entire movie/episode, not just first 60 lines)
   app.post('/api/subtitles/translate', aiRouteLimiter, async (req: Request, res: Response) => {
-    const { cues, targetLanguage, mediaTitle } = req.body as {
+    const { cues, targetLanguage } = req.body as {
       cues?: Array<{
         id: number;
         startTime: string;
@@ -1604,116 +1617,169 @@ async function startServer() {
     }
 
     const lang = (targetLanguage || 'Español').trim();
-    const batchToTranslate = cues.slice(0, 60);
+    const targetIso = mapTargetLangToIso(lang);
+    const boundedCues = cues.slice(0, 3000);
 
     // Fast path for reviews / small batches (<= 24 items): instant parallel GTX translation (<1s total)
-    if (batchToTranslate.length <= 24) {
+    if (boundedCues.length <= 24) {
       try {
         const fastResults = await Promise.all(
-          batchToTranslate.map(async c => {
+          boundedCues.map(async c => {
             const translated = await fastTranslateText(c.text, lang);
             return { id: c.id, text: translated || c.text, ok: Boolean(translated) };
           })
         );
-        if (fastResults.some(r => r.ok)) {
-          const fastMap = new Map<number, string>(fastResults.map(r => [r.id, r.text]));
-          const translatedCues = cues.map(cue => ({
-            ...cue,
-            text: fastMap.get(cue.id) || cue.text
-          }));
-          res.json({ translatedCues, targetLanguage: lang });
-          return;
-        }
-      } catch {
-        // Fall through to Gemini
-      }
-    }
-
-    try {
-      const promptPayload = batchToTranslate.map(c => ({
-        id: c.id,
-        text: c.text
-      }));
-
-      const geminiPromise = ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Translate the following movie/series subtitle lines for "${
-          mediaTitle || 'Cinema'
-        }" naturally and accurately into ${lang}. Keep line breaks concise for cinema subtitles and preserve the exact "id" of each cue.\n\nInput JSON:\n${JSON.stringify(
-          promptPayload
-        )}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: {
-                  type: Type.INTEGER,
-                  description: 'Original subtitle cue ID'
-                },
-                translatedText: {
-                  type: Type.STRING,
-                  description: 'Translated subtitle text in the target language'
-                }
-              },
-              required: ['id', 'translatedText']
-            }
-          }
-        }
-      });
-
-      const response = await Promise.race([
-        geminiPromise,
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Tiempo de espera agotado')), 12000)
-        )
-      ]);
-
-      const rawJson = (response.text ?? '[]').trim();
-      const parsedTranslations = JSON.parse(rawJson) as Array<{
-        id: number;
-        translatedText: string;
-      }>;
-
-      const translationMap = new Map<number, string>();
-      for (const item of parsedTranslations) {
-        if (typeof item.id === 'number' && item.translatedText) {
-          translationMap.set(item.id, item.translatedText);
-        }
-      }
-
-      const translatedCues = cues.map(cue => ({
-        ...cue,
-        text: translationMap.get(cue.id) || cue.text
-      }));
-
-      res.json({
-        translatedCues,
-        targetLanguage: lang
-      });
-    } catch (error: unknown) {
-      // Fallback: batch translate via fast GTX engine if Gemini timed out or errored
-      try {
-        const fastResults = await Promise.all(
-          batchToTranslate.map(async c => {
-            const translated = await fastTranslateText(c.text, lang);
-            return { id: c.id, text: translated || c.text };
-          })
-        );
         const fastMap = new Map<number, string>(fastResults.map(r => [r.id, r.text]));
+        const translatedCues = cues.map(cue => ({
+          ...cue,
+          text: fastMap.get(cue.id) || cue.text
+        }));
         res.json({
-          translatedCues: cues.map(cue => ({ ...cue, text: fastMap.get(cue.id) || cue.text })),
-          targetLanguage: lang
+          translatedCues,
+          targetLanguage: lang,
+          translatedCount: fastResults.filter(r => r.ok).length,
+          totalCount: boundedCues.length
         });
         return;
       } catch {
-        const errMessage =
-          error instanceof Error ? error.message : 'Error al traducir subtítulos';
-        res.status(500).json({ error: errMessage });
+        res.status(500).json({ error: 'No se pudo completar la traducción.' });
+        return;
       }
+    }
+
+    // Cache check for full movie/episode subtitle tracks (2h TTL)
+    const sampleSig = [
+      targetIso,
+      boundedCues.length,
+      boundedCues[0]?.text?.slice(0, 40) || '',
+      boundedCues[Math.floor(boundedCues.length / 2)]?.text?.slice(0, 40) || '',
+      boundedCues[boundedCues.length - 1]?.text?.slice(0, 40) || ''
+    ].join('|');
+    const cacheKey = crypto.createHash('sha1').update(sampleSig).digest('hex');
+    const cachedHit = translatedSubtitlesCache.get(cacheKey);
+    if (cachedHit && cachedHit.expiresAt > Date.now()) {
+      res.json({
+        translatedCues: cachedHit.translatedCues,
+        targetLanguage: lang,
+        translatedCount: cachedHit.translatedCues.length,
+        totalCount: boundedCues.length,
+        cached: true
+      });
+      return;
+    }
+
+    // Group entire track into compact numbered batches (<= 20 cues and <= 1000 raw chars per request)
+    type IndexedCue = { pos: number; cue: (typeof boundedCues)[number] };
+    const batches: IndexedCue[][] = [];
+    let currentBatch: IndexedCue[] = [];
+    let currentChars = 0;
+
+    for (let pos = 0; pos < boundedCues.length; pos++) {
+      const cue = boundedCues[pos];
+      const singleLine = (cue.text || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\n+/g, ' / ')
+        .trim();
+      const entryLen = singleLine.length + 8;
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= 20 || currentChars + entryLen > 1000)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentChars = 0;
+      }
+      currentBatch.push({ pos, cue });
+      currentChars += entryLen;
+    }
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
+    }
+
+    const translationMap = new Map<number, string>();
+    const translateBatch = async (batch: IndexedCue[]): Promise<void> => {
+      const lines = batch.map((entry, idx) => {
+        const clean = (entry.cue.text || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\n+/g, ' ⏎ ')
+          .trim();
+        return `[${idx}] ${clean}`;
+      });
+      const payload = lines.join('\n');
+      const translatedBlock = await translateChunkFast(payload, targetIso);
+      if (!translatedBlock) return;
+
+      const outLines = translatedBlock.split(/\r?\n/);
+      let matchedByIndex = 0;
+      for (const rawLine of outLines) {
+        const m = rawLine.trim().match(/^\[(\d{1,2})\]\s*(.+)$/);
+        if (m) {
+          const idx = parseInt(m[1], 10);
+          if (idx >= 0 && idx < batch.length) {
+            const restored = m[2]
+              .replace(/\s*⏎\s*/g, '\n')
+              .trim();
+            if (restored) {
+              translationMap.set(batch[idx].pos, restored);
+              matchedByIndex += 1;
+            }
+          }
+        }
+      }
+
+      // Positional fallback if translator stripped brackets on a batch
+      if (matchedByIndex < Math.ceil(batch.length * 0.6) && outLines.length === batch.length) {
+        for (let i = 0; i < batch.length; i++) {
+          const restored = outLines[i]
+            .replace(/^\[\d{1,2}\]\s*/, '')
+            .replace(/\s*⏎\s*/g, '\n')
+            .trim();
+          if (restored) {
+            translationMap.set(batch[i].pos, restored);
+          }
+        }
+      }
+    };
+
+    try {
+      // Run with bounded concurrency = 6 so a 1200-cue movie finishes in ~3-5s without triggering rate limits
+      const concurrency = 6;
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(concurrency, batches.length) }, async () => {
+        while (cursor < batches.length) {
+          const batchIdx = cursor;
+          cursor += 1;
+          await translateBatch(batches[batchIdx]);
+        }
+      });
+      await Promise.all(workers);
+
+      const translatedCues = cues.map((cue, pos) => ({
+        ...cue,
+        text: translationMap.get(pos) || cue.text
+      }));
+
+      if (translationMap.size > 0) {
+        if (translatedSubtitlesCache.size >= 40) {
+          const oldestKey = translatedSubtitlesCache.keys().next().value;
+          if (oldestKey) translatedSubtitlesCache.delete(oldestKey);
+        }
+        translatedSubtitlesCache.set(cacheKey, {
+          expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+          translatedCues
+        });
+      }
+
+      res.json({
+        translatedCues,
+        targetLanguage: lang,
+        translatedCount: translationMap.size,
+        totalCount: boundedCues.length
+      });
+    } catch (error: unknown) {
+      const errMessage =
+        error instanceof Error ? error.message : 'Error al traducir subtítulos';
+      res.status(500).json({ error: errMessage });
     }
   });
 

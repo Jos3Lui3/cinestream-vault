@@ -15,6 +15,7 @@ import {
   MessageSquareQuote,
   Play,
   Plus,
+  Search,
   SkipForward,
   Star,
   ThumbsUp,
@@ -33,6 +34,7 @@ import { CustomList, WatchProgressEntry } from '../../server';
 import type { NextEpisodePayload } from '../../server/mediaExtrasRouter';
 import { MediaPoster } from './MediaPoster';
 import { ClearLogoTitle } from './ClearLogoTitle';
+import { buildSeriesEpisodeIndex, searchSeriesEpisodes } from '../utils/episodeIndex';
 import { SimilarTitlesSection } from './SimilarTitlesSection';
 import { MediaExtrasSection } from './MediaExtrasSection';
 import { UI_STRINGS, UiLanguage } from '../utils/i18n';
@@ -119,6 +121,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
   const [selectedSeason, setSelectedSeason] = useState<number>(watchProgress?.season || 1);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(watchProgress?.episode || 1);
+  const [episodeSearchQuery, setEpisodeSearchQuery] = useState<string>('');
   const [isTranslatingReviews, setIsTranslatingReviews] = useState<boolean>(false);
   const [newCommentHeadline, setNewCommentHeadline] = useState<string>('');
   const [newCommentBody, setNewCommentBody] = useState<string>('');
@@ -503,6 +506,20 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           title: `Episodio ${idx + 1}`,
           duration: '52m'
         }));
+
+  useEffect(() => {
+    setEpisodeSearchQuery('');
+  }, [item.imdbId]);
+
+  const seriesEpisodeIndex = useMemo(
+    () => buildSeriesEpisodeIndex(hydratedItem.seasons, availableSeasons),
+    [hydratedItem.seasons, maxSeasonNumber]
+  );
+
+  const episodeSearchMatches = useMemo(
+    () => searchSeriesEpisodes(seriesEpisodeIndex, episodeSearchQuery, 12),
+    [seriesEpisodeIndex, episodeSearchQuery]
+  );
 
   const favoriteList = customLists[0];
   const isInFavorites = Boolean(favoriteList?.itemIds.includes(hydratedItem.imdbId));
@@ -1157,6 +1174,10 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                 ep => !watchedSet.has(`S${selectedSeason}E${ep.episode}`)
               );
 
+              const selectedRange = seriesEpisodeIndex.seasonRanges[selectedSeason];
+              const showGlobalNumbers = availableSeasons.length > 1 && seriesEpisodeIndex.totalEpisodes > 1;
+              const trimmedEpQuery = episodeSearchQuery.trim();
+
               return (
                 <div className="bg-[#11141F] border border-slate-800/90 rounded-2xl p-5 flex flex-col gap-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1169,7 +1190,15 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                         <p className="text-xs text-slate-400">
                           {isLoadingSeasons
                             ? 'Cargando todas las temporadas y episodios oficiales...'
-                            : `${availableSeasons.length} temporadas · Temporada ${selectedSeason} (${watchedInSeasonCount}/${seasonEpisodes.length} vistos)`}
+                            : `${availableSeasons.length} ${availableSeasons.length === 1 ? 'temporada' : 'temporadas'}${
+                                seriesEpisodeIndex.totalEpisodes > 0
+                                  ? ` · ${seriesEpisodeIndex.totalEpisodes} episodios`
+                                  : ''
+                              } · Temporada ${selectedSeason}${
+                                showGlobalNumbers && selectedRange
+                                  ? ` (#${selectedRange.start}–${selectedRange.end})`
+                                  : ''
+                              } (${watchedInSeasonCount}/${seasonEpisodes.length} vistos)`}
                         </p>
                       </div>
                     </div>
@@ -1242,9 +1271,126 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                       </div>
                     )}
 
+                    {/* Universal Quick Episode Jump & Cross-Season Search (Absolute #, T17E92, or Title) */}
+                    {seriesEpisodeIndex.totalEpisodes > 1 && (
+                      <div className="w-full flex flex-col gap-2">
+                        <div className="relative flex items-center">
+                          <Search className="w-4 h-4 text-amber-400/90 absolute left-3.5 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={episodeSearchQuery}
+                            onChange={e => setEpisodeSearchQuery(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && episodeSearchMatches.length > 0) {
+                                e.preventDefault();
+                                const top = episodeSearchMatches[0];
+                                setSelectedSeason(top.season);
+                                setSelectedEpisode(top.episode);
+                              }
+                            }}
+                            placeholder={
+                              showGlobalNumbers
+                                ? `Ir al cap. # (1–${seriesEpisodeIndex.totalEpisodes}, ej. 720 o T17E92) o buscar título...`
+                                : 'Buscar episodio por número o título...'
+                            }
+                            aria-label="Buscar episodio por número global, temporada o título"
+                            className="w-full min-h-[42px] pl-10 pr-10 py-2 rounded-xl bg-slate-950/90 border border-slate-800 focus:border-amber-500/80 focus:outline-none text-xs sm:text-sm text-white placeholder:text-slate-500"
+                          />
+                          {trimmedEpQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setEpisodeSearchQuery('')}
+                              aria-label="Limpiar búsqueda de episodio"
+                              className="absolute right-2.5 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {trimmedEpQuery && (
+                          <div className="rounded-xl bg-slate-950/95 border border-amber-500/35 p-3 flex flex-col gap-2">
+                            {episodeSearchMatches.length === 0 ? (
+                              <p className="text-xs text-slate-400">
+                                Sin coincidencias para «{trimmedEpQuery}». Prueba con un número del 1 al{' '}
+                                {seriesEpisodeIndex.totalEpisodes}, un código como T2E5 o una palabra del título.
+                              </p>
+                            ) : (
+                              <>
+                                <p className="text-[11px] font-semibold text-amber-300">
+                                  {episodeSearchMatches[0].matchKind === 'exact_number'
+                                    ? 'Coincidencia por número corrido (incluye vecinos ±1 por si hay especiales):'
+                                    : `${episodeSearchMatches.length} ${
+                                        episodeSearchMatches.length === 1 ? 'resultado encontrado' : 'resultados encontrados'
+                                      } en todas las temporadas:`}
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
+                                  {episodeSearchMatches.map(match => {
+                                    const isExactHit =
+                                      match.matchKind === 'exact_number' ||
+                                      match.matchKind === 'season_episode';
+                                    return (
+                                      <div
+                                        key={`search-${match.season}-${match.episode}`}
+                                        className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                                          isExactHit
+                                            ? 'bg-amber-500/15 border-amber-400/70'
+                                            : 'bg-slate-900/90 border-slate-800'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedSeason(match.season);
+                                            setSelectedEpisode(match.episode);
+                                            setEpisodeSearchQuery('');
+                                          }}
+                                          className="min-w-0 flex-1 text-left"
+                                        >
+                                          <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-amber-400">
+                                            <span>
+                                              T{match.season}:E{match.episode}
+                                            </span>
+                                            {showGlobalNumbers && (
+                                              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-200 font-bold">
+                                                #{match.absoluteNumber}
+                                              </span>
+                                            )}
+                                            {match.duration && (
+                                              <span className="text-slate-400">· {match.duration}</span>
+                                            )}
+                                          </div>
+                                          <p className="text-xs font-bold text-white truncate mt-0.5">
+                                            {match.title}
+                                          </p>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedSeason(match.season);
+                                            setSelectedEpisode(match.episode);
+                                            onPlayMedia(hydratedItem, match.season, match.episode);
+                                          }}
+                                          className="min-h-[34px] px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 shrink-0"
+                                        >
+                                          <Play className="w-3 h-3 fill-current" />
+                                          <span>Ver</span>
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="w-full flex items-center gap-2 overflow-x-auto pb-1.5">
                       {availableSeasons.map(sNum => {
                         const epCount = hydratedItem.seasons?.[sNum]?.length;
+                        const sRange = seriesEpisodeIndex.seasonRanges[sNum];
                         return (
                           <button
                             key={sNum}
@@ -1260,7 +1406,17 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                             }`}
                           >
                             <span>Temporada {sNum}</span>
-                            {epCount ? (
+                            {showGlobalNumbers && sRange ? (
+                              <span
+                                className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                                  selectedSeason === sNum
+                                    ? 'bg-slate-950/20 text-slate-950'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                #{sRange.start}–{sRange.end}
+                              </span>
+                            ) : epCount ? (
                               <span
                                 className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
                                   selectedSeason === sNum
@@ -1281,6 +1437,8 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                     {seasonEpisodes.map(ep => {
                       const isCurrentSelected = ep.episode === selectedEpisode;
                       const isWatched = watchedSet.has(`S${selectedSeason}E${ep.episode}`);
+                      const absNum =
+                        seriesEpisodeIndex.absoluteByKey[`${selectedSeason}:${ep.episode}`];
                       return (
                         <div
                           key={ep.episode}
@@ -1300,10 +1458,15 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                             }}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-amber-400">
+                            <div className="flex items-center flex-wrap gap-1.5 text-xs font-mono tabular-nums text-amber-400">
                               <span>
                                 T{selectedSeason} • Episodio {ep.episode}
                               </span>
+                              {showGlobalNumbers && absNum ? (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px] font-bold">
+                                  #{absNum}
+                                </span>
+                              ) : null}
                               <span aria-hidden="true">·</span>
                               <span className="text-slate-400">{ep.duration || '52m'}</span>
                               {isWatched && (

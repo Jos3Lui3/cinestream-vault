@@ -359,6 +359,33 @@ export default function App() {
     }
   ]);
   const [activeDomain, setActiveDomain] = useState<string>('vidsrc.sh');
+  const officialActiveDomainRef = useRef<string>('vidsrc.sh');
+  const retiredDomainsRef = useRef<Set<string>>(
+    new Set([
+      'vidsrc.xyz',
+      'vidsrc.me',
+      'vidsrc.to',
+      'vidsrc.in',
+      'vidsrc.net',
+      'vidsrc.pm',
+      'vidsrc.vc',
+      'vidsrc.mn'
+    ])
+  );
+  const resolveSafeActiveDomain = useCallback(
+    (candidate?: string | null, fallback?: string): string => {
+      const clean = (candidate || '').trim().toLowerCase();
+      if (clean && !retiredDomainsRef.current.has(clean)) {
+        return clean;
+      }
+      const cleanFallback = (fallback || '').trim().toLowerCase();
+      if (cleanFallback && !retiredDomainsRef.current.has(cleanFallback)) {
+        return cleanFallback;
+      }
+      return officialActiveDomainRef.current || 'vidsrc.sh';
+    },
+    []
+  );
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(true);
   const [lastGlobalProbeAt, setLastGlobalProbeAt] = useState<string>(new Date().toISOString());
 
@@ -997,10 +1024,14 @@ export default function App() {
                         sentFromDevice: vault.tvCastSentBy || 'Otro dispositivo'
                       }
                     : null;
+                const safeSyncedDomain = resolveSafeActiveDomain(
+                  vault.activeDomain,
+                  prev.activeDomain
+                );
                 return {
                   ...prev,
                   displayName: vault.displayName || prev.displayName,
-                  activeDomain: vault.activeDomain || prev.activeDomain,
+                  activeDomain: safeSyncedDomain,
                   autoSwitchDomain:
                     typeof vault.autoSwitchDomain === 'boolean'
                       ? vault.autoSwitchDomain
@@ -1014,12 +1045,18 @@ export default function App() {
               if (activePlayerOpenRef.current) {
                 accountRef.current = buildNextAccount(accountRef.current);
               } else {
+                let resolvedNextDomain = '';
                 setAccount(prev => {
                   const next = buildNextAccount(prev);
                   accountRef.current = next;
+                  resolvedNextDomain = next.activeDomain;
                   return next;
                 });
-                if (vault.activeDomain) setActiveDomain(vault.activeDomain);
+                if (resolvedNextDomain) {
+                  setActiveDomain(resolvedNextDomain);
+                } else if (vault.activeDomain) {
+                  setActiveDomain(resolveSafeActiveDomain(vault.activeDomain));
+                }
                 if (vault.animeExternalDomain && /^https?:\/\//i.test(vault.animeExternalDomain)) {
                   try {
                     localStorage.setItem(ANIME_EXTERNAL_DOMAIN_KEY, vault.animeExternalDomain);
@@ -1732,24 +1769,87 @@ export default function App() {
   }, [account]);
 
   useEffect(() => {
-    const initDomains = async () => {
+    let cancelled = false;
+    const syncOfficialDomains = async () => {
       try {
         const domainRes = await fetch('/api/domains/status');
-        if (domainRes.ok) {
-          const domData = await domainRes.json();
-          if (Array.isArray(domData.mirrors)) setMirrors(domData.mirrors);
-          if (domData.activeDomain) setActiveDomain(domData.activeDomain);
-          if (typeof domData.autoUpdateEnabled === 'boolean') {
-            setAutoUpdateEnabled(domData.autoUpdateEnabled);
-          }
-          if (domData.lastGlobalProbeAt) setLastGlobalProbeAt(domData.lastGlobalProbeAt);
+        if (!domainRes.ok || cancelled) return;
+        const domData = await domainRes.json();
+        if (cancelled) return;
+        if (Array.isArray(domData.retiredDomains)) {
+          retiredDomainsRef.current = new Set(
+            domData.retiredDomains
+              .map((d: unknown) => String(d || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
         }
+        if (typeof domData.activeDomain === 'string' && domData.activeDomain.trim()) {
+          officialActiveDomainRef.current = domData.activeDomain.trim().toLowerCase();
+        }
+        if (Array.isArray(domData.mirrors)) setMirrors(domData.mirrors);
+        if (typeof domData.autoUpdateEnabled === 'boolean') {
+          setAutoUpdateEnabled(domData.autoUpdateEnabled);
+        }
+        if (domData.lastGlobalProbeAt) setLastGlobalProbeAt(domData.lastGlobalProbeAt);
+
+        // Auto-migrate activeDomain and saved account away from any domain marked dead/usenew in official directory
+        const nextOfficial = officialActiveDomainRef.current;
+        setActiveDomain(prev => {
+          const cleanPrev = prev.trim().toLowerCase();
+          if (!cleanPrev || retiredDomainsRef.current.has(cleanPrev)) {
+            return nextOfficial;
+          }
+          return prev;
+        });
+        setAccount(prev => {
+          const cleanSaved = (prev.activeDomain || '').trim().toLowerCase();
+          if (!cleanSaved || retiredDomainsRef.current.has(cleanSaved)) {
+            const migrated = { ...prev, activeDomain: nextOfficial };
+            accountRef.current = migrated;
+            return migrated;
+          }
+          return prev;
+        });
       } catch {
         // Local fallback works seamlessly
       }
     };
-    initDomains();
+    void syncOfficialDomains();
+    const refreshTimer = window.setInterval(() => {
+      void syncOfficialDomains();
+    }, 30 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(refreshTimer);
+    };
   }, []);
+
+  // Push live official mirror hostnames to Native Android / Fire TV APK allowlist
+  useEffect(() => {
+    const pushAllowedDomains = () => {
+      const bridge = window.CineStreamNative;
+      if (!bridge?.setDynamicAllowedDomains) return;
+      const hosts = Array.from(
+        new Set(
+          [activeDomain, ...mirrors.map(m => m.domain)]
+            .map(d => String(d || '').trim().toLowerCase())
+            .filter(Boolean)
+        )
+      );
+      if (hosts.length > 0) {
+        try {
+          bridge.setDynamicAllowedDomains(JSON.stringify(hosts));
+        } catch {
+          // Ignore bridge serialization error
+        }
+      }
+    };
+    pushAllowedDomains();
+    window.addEventListener('cinestream:native-bridge-ready', pushAllowedDomains);
+    return () => {
+      window.removeEventListener('cinestream:native-bridge-ready', pushAllowedDomains);
+    };
+  }, [activeDomain, mirrors]);
 
   // Ensure Native Android / Fire TV APK automatically uses Sin Sandbox mode unless user explicitly chose otherwise
   useEffect(() => {
@@ -1941,13 +2041,14 @@ export default function App() {
         mergedWatchedEpisodes[imdbId] = Array.from(unionSet);
       }
 
+      const safeRemoteDomain = resolveSafeActiveDomain(remote.activeDomain, current.activeDomain);
       const nextAccount: UserVaultAccount = {
         ...current,
         accountKey: vaultId,
         displayName: remote.displayName || current.displayName,
         pinCode: '',
         pairingCode: pairingCode || current.pairingCode,
-        activeDomain: remote.activeDomain || current.activeDomain,
+        activeDomain: safeRemoteDomain,
         autoSwitchDomain:
           typeof remote.autoSwitchDomain === 'boolean'
             ? remote.autoSwitchDomain

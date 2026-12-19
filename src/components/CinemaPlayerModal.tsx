@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -17,6 +17,7 @@ import {
   Play,
   RefreshCw,
   Rewind,
+  Search,
   ShieldCheck,
   SkipForward,
   SlidersHorizontal,
@@ -33,6 +34,7 @@ import {
   MediaItem
 } from '../data/imdbCatalog';
 import { MovieSaga, sagaEntryToMediaItem } from '../data/movieSagas';
+import { buildSeriesEpisodeIndex, searchSeriesEpisodes } from '../utils/episodeIndex';
 import {
   parseSrtOrVtt,
   serializeCuesToSrt,
@@ -156,9 +158,6 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [dsLangPriority, setDsLangPriority] = useState<string>(defaultDsLang);
-  const [nativeSubUrl, setNativeSubUrl] = useState<string | undefined>(undefined);
-  const [nativeSubLabel, setNativeSubLabel] = useState<string | undefined>(undefined);
-  const [nativeSubLang, setNativeSubLang] = useState<string | undefined>(undefined);
 
   // Sleep Timer (0=Off, 1=30m, 2=60m, 3=90m, 4=End of video) & «¿Sigues viendo?» Guard (Web & Android Mobile)
   const [sleepTimerMode, setSleepTimerMode] = useState<0 | 1 | 2 | 3 | 4>(0);
@@ -172,7 +171,9 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const lastAutoPersistMsRef = useRef<number>(0);
   const lastElapsedUiUpdateMsRef = useRef<number>(0);
   const latestElapsedSecRef = useRef<number>(elapsedSeconds);
-  latestElapsedSecRef.current = elapsedSeconds;
+  const latestPreciseElapsedSecRef = useRef<number>(elapsedSeconds);
+  const loadedSubTracksCacheRef = useRef<Map<string, SubtitleTrack>>(new Map());
+  const lastMobileFsSubRef = useRef<string>('');
   const seasonRef = useRef<number>(season);
   seasonRef.current = season;
   const episodeRef = useRef<number>(episode);
@@ -285,6 +286,24 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
   const currentSeasonEpisodesLenRef = useRef<number>(currentSeasonEpisodes.length);
   currentSeasonEpisodesLenRef.current = currentSeasonEpisodes.length;
 
+  const [playerEpisodeSearch, setPlayerEpisodeSearch] = useState<string>('');
+  useEffect(() => {
+    setPlayerEpisodeSearch('');
+  }, [item.imdbId]);
+
+  const seriesEpisodeIndex = useMemo(
+    () => buildSeriesEpisodeIndex(liveSeasonsMap, availableSeasons),
+    [liveSeasonsMap, maxSeasonNum]
+  );
+
+  const playerEpisodeMatches = useMemo(
+    () => searchSeriesEpisodes(seriesEpisodeIndex, playerEpisodeSearch, 12),
+    [seriesEpisodeIndex, playerEpisodeSearch]
+  );
+
+  const showGlobalEpisodeNumbers =
+    availableSeasons.length > 1 && seriesEpisodeIndex.totalEpisodes > 1;
+
   const embedUrl = buildVidSrcEmbedUrl({
     domain: activeDomain,
     imdbId: item.imdbId,
@@ -294,10 +313,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     adShieldLevel,
     dsLang: dsLangPriority,
     startAtSeconds: resumeStartAt,
-    autoNext: true,
-    subUrl: nativeSubUrl,
-    subLabel: nativeSubLabel,
-    subLang: nativeSubLang
+    autoNext: true
   });
 
   const progressPercent = Math.min(
@@ -475,6 +491,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         const now = Date.now();
         const cleanSec = Math.floor(progressSec);
         latestElapsedSecRef.current = cleanSec;
+        latestPreciseElapsedSecRef.current = progressSec;
         const isCriticalState =
           status === 'paused' || status === 'completed' || status === 'seeked';
 
@@ -661,7 +678,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     return () => clearInterval(interval);
   }, [durationSeconds, livePlayerStatus, hasReceivedPlayerEvent]);
 
-  // High-precision subtitle clock only when optional floating overlay is explicitly enabled
+  // High-precision subtitle clock only when floating overlay is enabled
   useEffect(() => {
     if (!showFloatingSubOverlay || !activeSubTrack || !subClockRunning) return;
     const timer = setInterval(() => {
@@ -670,50 +687,46 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
     return () => clearInterval(timer);
   }, [showFloatingSubOverlay, activeSubTrack, subClockRunning]);
 
-  // Host translated/external subtitle on CORS-enabled backend and inject directly into El Sitio's native player via ?sub_url=
-  const hostTrackForNativeVidSrcPlayer = async (
-    track: SubtitleTrack,
-    autoInjectIntoIframe = true
-  ) => {
-    try {
-      const srtText = serializeCuesToSrt(track.cues);
-      const res = await fetch('/api/subtitles/host', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          trackId: `${item.imdbId}-${track.id}`,
-          srtOrVttContent: srtText
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.relativePath && typeof window !== 'undefined') {
-          const fullCorsUrl = `${window.location.origin}${data.relativePath}`;
-          if (autoInjectIntoIframe) {
-            setNativeSubUrl(fullCorsUrl);
-            setNativeSubLabel(track.language || 'Español');
-            setNativeSubLang(track.langCode || 'es');
-            setResumeStartAt(elapsedSeconds);
-            setIframeKey(prev => prev + 1);
-            setSubStatusMsg(
-              `Subtítulo «${track.language}» inyectado directamente en el reproductor nativo de El Sitio (botón CC del reproductor).`
-            );
-          }
-          return fullCorsUrl;
-        }
-      }
-    } catch {
-      // Ignore host error
-    }
-    return undefined;
+  const getCurrentSubtitleClockSec = (fallbackCueStart = 0): number => {
+    if (latestPreciseElapsedSecRef.current > 0) return latestPreciseElapsedSecRef.current;
+    if (latestElapsedSecRef.current > 0) return latestElapsedSecRef.current;
+    if (elapsedSeconds > 0) return elapsedSeconds;
+    return fallbackCueStart;
+  };
+
+  const activateFloatingSubtitleTrack = (track: SubtitleTrack, customStatus?: string) => {
+    setActiveSubTrack(track);
+    setSubOffsetSeconds(0);
+    setSubClockSeconds(getCurrentSubtitleClockSec(track.cues[0]?.startSeconds || 0));
+    setShowFloatingSubOverlay(true);
+    setSubClockRunning(livePlayerStatus !== 'paused');
+    setSubStatusMsg(
+      customStatus ||
+        `Subtítulo flotante «${track.label}» activado sin cortar el video (${track.cues.length} líneas). Si ves subtítulos dobles, apaga «CC» dentro de El Sitio.`
+    );
   };
 
   const handleLoadRemoteSubtitle = async (
     sub: RemoteSubtitleResult,
-    autoInjectNow = false
+    autoActivateFloating = false
   ) => {
     setSubErrorMsg(null);
     setSubStatusMsg(null);
+
+    const cachedTrack = loadedSubTracksCacheRef.current.get(sub.id);
+    if (cachedTrack) {
+      if (autoActivateFloating) {
+        activateFloatingSubtitleTrack(cachedTrack);
+      } else {
+        setActiveSubTrack(cachedTrack);
+        setSubClockSeconds(getCurrentSubtitleClockSec(cachedTrack.cues[0]?.startSeconds || 0));
+        setSubStatusMsg(
+          `Pista «${cachedTrack.label}» lista (${cachedTrack.cues.length} líneas). Pulsa «Traducir completo y activar flotante» o «Mostrar flotante».`
+        );
+      }
+      return;
+    }
+
     setIsLoadingSubTrack(true);
     try {
       let rawText = sub.srtContent || '';
@@ -742,21 +755,17 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         source: sub.source,
         cues
       };
-      setActiveSubTrack(newTrack);
-      setSubClockSeconds(elapsedSeconds > 0 ? elapsedSeconds : cues[0]?.startSeconds || 0);
+      loadedSubTracksCacheRef.current.set(sub.id, newTrack);
 
-      if (autoInjectNow) {
-        const hostedUrl = await hostTrackForNativeVidSrcPlayer(newTrack, true);
-        if (hostedUrl) {
-          setSubStatusMsg(
-            `Subtítulo «${sub.label}» aplicado al reproductor (${cues.length} líneas). Si sigue desfasado, prueba otra versión de la lista.`
-          );
-          return;
-        }
+      if (autoActivateFloating) {
+        activateFloatingSubtitleTrack(newTrack);
+        return;
       }
 
+      setActiveSubTrack(newTrack);
+      setSubClockSeconds(getCurrentSubtitleClockSec(cues[0]?.startSeconds || 0));
       setSubStatusMsg(
-        `Pista «${sub.label}» lista (${cues.length} líneas). Pulsa «Traducir e Inyectar en Reproductor» si está en inglés, o «Inyectar en El Sitio» para usarla directo en el reproductor nativo.`
+        `Pista «${sub.label}» lista (${cues.length} líneas). Pulsa «Traducir completo y activar flotante» si está en inglés, o «Mostrar flotante» para verla sin reiniciar el video.`
       );
     } catch (err: unknown) {
       setSubErrorMsg(
@@ -783,25 +792,29 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         );
         return;
       }
-      setActiveSubTrack({
+      const localTrack: SubtitleTrack = {
         id: `local-${Date.now()}`,
         label: file.name,
         language: 'Archivo Local',
         langCode: 'es',
         source: 'Dispositivo Local',
         cues
-      });
-      setSubClockSeconds(elapsedSeconds > 0 ? elapsedSeconds : cues[0]?.startSeconds || 0);
-      setSubStatusMsg(`Archivo «${file.name}» cargado (${cues.length} líneas).`);
+      };
+      activateFloatingSubtitleTrack(
+        localTrack,
+        `Archivo «${file.name}» activado como subtítulo flotante (${cues.length} líneas).`
+      );
     };
     reader.readAsText(file);
   };
 
-  const handleTranslateActiveSubtitle = async (injectIntoNative = true) => {
+  const handleTranslateActiveSubtitle = async () => {
     if (!activeSubTrack || activeSubTrack.cues.length === 0) return;
     setIsTranslatingSubs(true);
     setSubErrorMsg(null);
-    setSubStatusMsg(null);
+    setSubStatusMsg(
+      `Traduciendo pista completa (${activeSubTrack.cues.length} líneas) a ${targetTranslateLang}...`
+    );
 
     try {
       const res = await fetch('/api/subtitles/translate', {
@@ -822,22 +835,24 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
       if (Array.isArray(data.translatedCues)) {
         const translatedTrack: SubtitleTrack = {
           ...activeSubTrack,
-          id: `${activeSubTrack.id}-es`,
+          id: `${activeSubTrack.id}-tr-${targetTranslateLang.toLowerCase()}`,
           label: `${activeSubTrack.label} [${targetTranslateLang}]`,
           language: targetTranslateLang,
-          langCode: 'es',
+          langCode: targetTranslateLang.toLowerCase().startsWith('es') ? 'es' : activeSubTrack.langCode,
           cues: data.translatedCues,
           isTranslated: true
         };
-        setActiveSubTrack(translatedTrack);
-
-        if (injectIntoNative) {
-          await hostTrackForNativeVidSrcPlayer(translatedTrack, true);
-        } else {
-          setShowFloatingSubOverlay(true);
-          setSubClockRunning(true);
-          setSubStatusMsg(`Subtítulos traducidos a ${targetTranslateLang}.`);
-        }
+        loadedSubTracksCacheRef.current.set(translatedTrack.id, translatedTrack);
+        const translatedCount =
+          typeof data.translatedCount === 'number'
+            ? data.translatedCount
+            : data.translatedCues.length;
+        const totalCount =
+          typeof data.totalCount === 'number' ? data.totalCount : data.translatedCues.length;
+        activateFloatingSubtitleTrack(
+          translatedTrack,
+          `Traducción completa a ${targetTranslateLang} lista (${translatedCount}/${totalCount} líneas) y activada como subtítulo flotante sin reiniciar el video.`
+        );
       }
     } catch (err: unknown) {
       setSubErrorMsg(
@@ -870,16 +885,109 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         )
       : undefined;
 
+  // Stream live floating subtitle line to Android Mobile native fullscreen overlay
+  useEffect(() => {
+    if (isTvMode) return;
+    const text = showFloatingSubOverlay && currentActiveCue ? currentActiveCue.text : '';
+    const sig = `${subFontSize}|${text}`;
+    if (lastMobileFsSubRef.current === sig) return;
+    lastMobileFsSubRef.current = sig;
+    window.CineStreamNative?.setMobileFullscreenSubtitle?.(text, subFontSize);
+  }, [isTvMode, showFloatingSubOverlay, currentActiveCue, subFontSize]);
+
+  useEffect(() => {
+    if (isTvMode) return;
+    return () => {
+      lastMobileFsSubRef.current = '';
+      window.CineStreamNative?.setMobileFullscreenSubtitle?.('', 'large');
+    };
+  }, [isTvMode]);
+
+  const getCurrentFullscreenElement = (): Element | null => {
+    if (typeof document === 'undefined') return null;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return document.fullscreenElement || doc.webkitFullscreenElement || null;
+  };
+
+  useEffect(() => {
+    const syncFullscreenState = () => {
+      setIsTheaterFullscreen(Boolean(getCurrentFullscreenElement()));
+    };
+    document.addEventListener('fullscreenchange', syncFullscreenState);
+    document.addEventListener('webkitfullscreenchange', syncFullscreenState);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreenState);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreenState);
+    };
+  }, []);
+
   const handleToggleFullscreen = () => {
-    if (!playerContainerRef.current) return;
-    if (!document.fullscreenElement) {
-      playerContainerRef.current.requestFullscreen().catch(() => {
-        setIsTheaterFullscreen(prev => !prev);
-      });
-      setIsTheaterFullscreen(true);
-    } else {
-      document.exitFullscreen().catch(() => {});
+    const container = playerContainerRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (!container) return;
+
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const activeFsEl = getCurrentFullscreenElement();
+
+    // Always exit when currently in native fullscreen OR expanded theater mode
+    if (activeFsEl || isTheaterFullscreen) {
       setIsTheaterFullscreen(false);
+      if (activeFsEl) {
+        if (typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => {});
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          try {
+            doc.webkitExitFullscreen();
+          } catch {
+            // Non-blocking
+          }
+        }
+      }
+      return;
+    }
+
+    // Enter native fullscreen first (synchronous inside user gesture), falling back cleanly to expanded theater mode
+    const fallbackExpand = () => {
+      setIsTheaterFullscreen(true);
+    };
+
+    if (typeof container.requestFullscreen === 'function') {
+      try {
+        const result = container.requestFullscreen();
+        if (result && typeof result.then === 'function') {
+          result
+            .then(() => {
+              setIsTheaterFullscreen(true);
+            })
+            .catch(() => {
+              if (typeof container.webkitRequestFullscreen === 'function') {
+                try {
+                  container.webkitRequestFullscreen();
+                } catch {
+                  // Fallback below
+                }
+              }
+              fallbackExpand();
+            });
+        } else {
+          setIsTheaterFullscreen(true);
+        }
+      } catch {
+        fallbackExpand();
+      }
+    } else if (typeof container.webkitRequestFullscreen === 'function') {
+      try {
+        container.webkitRequestFullscreen();
+      } catch {
+        // Fallback below
+      }
+      fallbackExpand();
+    } else {
+      fallbackExpand();
     }
   };
 
@@ -1626,8 +1734,19 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
   useEffect(() => {
     nativeSubRawCacheRef.current.clear();
+    loadedSubTracksCacheRef.current.clear();
     setAvailableSubtitles([]);
-  }, [item.imdbId, season, episode]);
+    setActiveSubTrack(null);
+    setShowFloatingSubOverlay(false);
+    setSubOffsetSeconds(0);
+    setSubStatusMsg(null);
+    setSubErrorMsg(null);
+    latestPreciseElapsedSecRef.current = 0;
+    if (!isTvMode) {
+      lastMobileFsSubRef.current = '';
+      window.CineStreamNative?.setMobileFullscreenSubtitle?.('', 'large');
+    }
+  }, [item.imdbId, season, episode, isTvMode]);
 
   useEffect(() => {
     if (!isTvMode) return;
@@ -2085,20 +2204,24 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               data-tv-row-group="true"
               className="flex items-center gap-2 overflow-x-auto py-1 px-1 scrollbar-none"
             >
-              {availableSeasons.map(sNum => (
-                <button
-                  key={sNum}
-                  type="button"
-                  onClick={() => setTvBrowsingSeason(sNum)}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
-                    tvBrowsingSeason === sNum
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-900 border border-slate-700 text-slate-200'
-                  }`}
-                >
-                  Temporada {sNum}
-                </button>
-              ))}
+              {availableSeasons.map(sNum => {
+                const sRange = seriesEpisodeIndex.seasonRanges[sNum];
+                return (
+                  <button
+                    key={sNum}
+                    type="button"
+                    onClick={() => setTvBrowsingSeason(sNum)}
+                    className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                      tvBrowsingSeason === sNum
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-900 border border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    Temporada {sNum}
+                    {showGlobalEpisodeNumbers && sRange ? ` (#${sRange.start}–${sRange.end})` : ''}
+                  </button>
+                );
+              })}
             </div>
 
             <div
@@ -2108,6 +2231,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
             >
               {tvDrawerEpisodes.map(ep => {
                 const isActiveEp = tvBrowsingSeason === season && ep.episode === episode;
+                const absNum =
+                  seriesEpisodeIndex.absoluteByKey[`${tvBrowsingSeason}:${ep.episode}`];
                 return (
                   <button
                     key={`${tvBrowsingSeason}-${ep.episode}`}
@@ -2134,6 +2259,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   >
                     <span className="text-xs font-mono text-amber-400 font-bold">
                       T{tvBrowsingSeason}:E{ep.episode}
+                      {showGlobalEpisodeNumbers && absNum ? ` · #${absNum}` : ''}
                       {isActiveEp ? ' · En curso' : ''}
                     </span>
                     <span className="text-sm font-semibold truncate">{ep.title}</span>
@@ -2402,7 +2528,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
         {/* 100% CLEAN, UNOBSTRUCTED NATIVE PLAYER OF EL SITIO (ZERO OVERLAYS BLOCKING TOUCHES!) */}
         <div
           ref={playerContainerRef}
-          className={`relative w-full bg-black border ${
+          className={`relative w-full bg-black border fullscreen:h-screen fullscreen:max-h-none fullscreen:w-screen fullscreen:border-0 ${
             pulseVideoFrame
               ? 'border-amber-400 ring-2 ring-amber-400/60'
               : 'border-slate-800'
@@ -2960,9 +3086,104 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   </div>
                 </div>
 
+                {seriesEpisodeIndex.totalEpisodes > 1 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="relative flex items-center">
+                      <Search className="w-4 h-4 text-amber-400/90 absolute left-3 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={playerEpisodeSearch}
+                        onChange={e => setPlayerEpisodeSearch(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && playerEpisodeMatches.length > 0) {
+                            e.preventDefault();
+                            const top = playerEpisodeMatches[0];
+                            setSeason(top.season);
+                            setEpisode(top.episode);
+                            setElapsedSeconds(0);
+                            setResumeStartAt(0);
+                            setIframeKey(prev => prev + 1);
+                            setPlayerEpisodeSearch('');
+                          }
+                        }}
+                        placeholder={
+                          showGlobalEpisodeNumbers
+                            ? `Ir al cap. # (1–${seriesEpisodeIndex.totalEpisodes}, ej. 720 o T17E92) o buscar título...`
+                            : 'Buscar episodio por número o título...'
+                        }
+                        aria-label="Buscar episodio por número global, temporada o título"
+                        className="w-full min-h-[40px] pl-9 pr-9 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 focus:border-amber-500/80 focus:outline-none text-xs sm:text-sm text-white placeholder:text-slate-500"
+                      />
+                      {playerEpisodeSearch.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => setPlayerEpisodeSearch('')}
+                          aria-label="Limpiar búsqueda de episodio"
+                          className="absolute right-2 p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {playerEpisodeSearch.trim() && (
+                      <div className="rounded-lg bg-slate-950/95 border border-amber-500/35 p-2.5 flex flex-col gap-2">
+                        {playerEpisodeMatches.length === 0 ? (
+                          <p className="text-xs text-slate-400">
+                            Sin coincidencias para «{playerEpisodeSearch.trim()}». Prueba con un número del 1 al{' '}
+                            {seriesEpisodeIndex.totalEpisodes}, T2E5 o una palabra del título.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-0.5">
+                            {playerEpisodeMatches.map(match => {
+                              const isExactHit =
+                                match.matchKind === 'exact_number' ||
+                                match.matchKind === 'season_episode';
+                              return (
+                                <button
+                                  key={`pl-search-${match.season}-${match.episode}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setSeason(match.season);
+                                    setEpisode(match.episode);
+                                    setElapsedSeconds(0);
+                                    setResumeStartAt(0);
+                                    setIframeKey(prev => prev + 1);
+                                    setPlayerEpisodeSearch('');
+                                  }}
+                                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                                    isExactHit
+                                      ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/70'
+                                      : 'bg-slate-900/90 hover:bg-slate-800 border-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-amber-400">
+                                    <span>
+                                      T{match.season}:E{match.episode}
+                                    </span>
+                                    {showGlobalEpisodeNumbers && (
+                                      <span className="px-1.5 rounded bg-amber-500/20 text-amber-200 font-bold">
+                                        #{match.absoluteNumber}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs font-semibold text-white truncate mt-0.5">
+                                    {match.title}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center gap-2 overflow-x-auto pb-1">
                   {availableSeasons.map(sNum => {
                     const epCount = liveSeasonsMap?.[sNum]?.length;
+                    const sRange = seriesEpisodeIndex.seasonRanges[sNum];
                     return (
                       <button
                         key={sNum}
@@ -2981,7 +3202,17 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                         }`}
                       >
                         <span>Temporada {sNum}</span>
-                        {epCount ? (
+                        {showGlobalEpisodeNumbers && sRange ? (
+                          <span
+                            className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                              season === sNum
+                                ? 'bg-slate-950/20 text-slate-950'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            #{sRange.start}–{sRange.end}
+                          </span>
+                        ) : epCount ? (
                           <span
                             className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
                               season === sNum
@@ -3001,6 +3232,7 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   {currentSeasonEpisodes.map(ep => {
                     const isActiveEp = ep.episode === episode;
                     const isWatched = watchedSet.has(`S${season}E${ep.episode}`);
+                    const absNum = seriesEpisodeIndex.absoluteByKey[`${season}:${ep.episode}`];
                     return (
                       <div
                         key={ep.episode}
@@ -3022,8 +3254,13 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                           }}
                           className="min-w-0 flex-1 text-left"
                         >
-                          <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-amber-400">
+                          <div className="flex items-center flex-wrap gap-1.5 text-xs font-mono tabular-nums text-amber-400">
                             <span>Ep. {ep.episode}</span>
+                            {showGlobalEpisodeNumbers && absNum ? (
+                              <span className="px-1.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px] font-bold">
+                                #{absNum}
+                              </span>
+                            ) : null}
                             <span aria-hidden="true">·</span>
                             <span className="text-slate-400">{ep.duration || '50m'}</span>
                             {isWatched && (
@@ -3170,8 +3407,8 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                         {isLoaded
                           ? 'Activa'
                           : sub.langCode === 'es'
-                          ? 'Usar ahora'
-                          : 'Seleccionar'}
+                          ? 'Usar flotante'
+                          : 'Cargar / Traducir'}
                       </button>
                     </div>
                   );
@@ -3179,27 +3416,22 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
               </div>
             </div>
 
-            {/* Right 6 Cols: Translate & Inject into Native Player */}
+            {/* Right 6 Cols: Floating Subtitles & Full-Track Translator */}
             <div className="lg:col-span-6 bg-slate-950/80 border border-slate-800/90 rounded-xl p-4 flex flex-col gap-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Languages className="w-4 h-4 text-amber-400" />
                   <h4 className="font-display text-sm font-semibold text-slate-100">
-                    Traducir e Inyectar en el Reproductor Nativo
+                    Subtítulos Flotantes y Traductor Completo
                   </h4>
                 </div>
-                {nativeSubUrl && (
+                {showFloatingSubOverlay && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setNativeSubUrl(undefined);
-                      setNativeSubLabel(undefined);
-                      setNativeSubLang(undefined);
-                      setIframeKey(prev => prev + 1);
-                    }}
+                    onClick={() => setShowFloatingSubOverlay(false)}
                     className="text-xs text-rose-300 hover:underline"
                   >
-                    Quitar pista inyectada
+                    Ocultar flotante
                   </button>
                 )}
               </div>
@@ -3222,19 +3454,19 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleTranslateActiveSubtitle(true)}
+                      onClick={handleTranslateActiveSubtitle}
                       disabled={isTranslatingSubs}
                       className="flex-1 min-h-[40px] px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                     >
                       {isTranslatingSubs ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Traduciendo...</span>
+                          <span>Traduciendo pista completa...</span>
                         </>
                       ) : (
                         <>
                           <Languages className="w-4 h-4" />
-                          <span>Traducir e Inyectar en El Sitio</span>
+                          <span>Traducir completo y activar flotante</span>
                         </>
                       )}
                     </button>
@@ -3243,10 +3475,24 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => hostTrackForNativeVidSrcPlayer(activeSubTrack, true)}
-                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition-colors"
+                      onClick={() => {
+                        if (!showFloatingSubOverlay) {
+                          setSubClockSeconds(
+                            getCurrentSubtitleClockSec(activeSubTrack.cues[0]?.startSeconds || 0)
+                          );
+                          setSubClockRunning(livePlayerStatus !== 'paused');
+                          setShowFloatingSubOverlay(true);
+                        } else {
+                          setShowFloatingSubOverlay(false);
+                        }
+                      }}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        showFloatingSubOverlay
+                          ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                          : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-200'
+                      }`}
                     >
-                      Inyectar directo en El Sitio (sub_url)
+                      {showFloatingSubOverlay ? 'Ocultar Flotante' : 'Mostrar Flotante'}
                     </button>
 
                     <button
@@ -3257,21 +3503,6 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                       <Download className="w-3.5 h-3.5 text-amber-400" />
                       <span>Descargar .SRT</span>
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowFloatingSubOverlay(prev => !prev);
-                        setSubClockRunning(true);
-                      }}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                        showFloatingSubOverlay
-                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {showFloatingSubOverlay ? 'Ocultar Flotante' : 'Mostrar Flotante'}
-                    </button>
                   </div>
 
                   {showFloatingSubOverlay && (
@@ -3280,18 +3511,23 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                         <span className="text-slate-400 mr-1">Sincro:</span>
                         <button
                           type="button"
-                          onClick={() => setSubOffsetSeconds(prev => prev - 0.5)}
-                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300"
+                          onClick={() => setSubOffsetSeconds(prev => Number((prev - 0.5).toFixed(1)))}
+                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
                         >
                           -0.5s
                         </button>
-                        <span className="px-1.5 text-amber-400">
-                          {subOffsetSeconds >= 0 ? `+${subOffsetSeconds}s` : `${subOffsetSeconds}s`}
-                        </span>
                         <button
                           type="button"
-                          onClick={() => setSubOffsetSeconds(prev => prev + 0.5)}
-                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300"
+                          onClick={() => setSubOffsetSeconds(0)}
+                          title="Restablecer sincronización a 0s"
+                          className="px-1.5 py-1 text-amber-400 hover:underline"
+                        >
+                          {subOffsetSeconds >= 0 ? `+${subOffsetSeconds}s` : `${subOffsetSeconds}s`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubOffsetSeconds(prev => Number((prev + 0.5).toFixed(1)))}
+                          className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
                         >
                           +0.5s
                         </button>
@@ -3320,10 +3556,14 @@ export const CinemaPlayerModal: React.FC<CinemaPlayerModalProps> = ({
                       </div>
                     </div>
                   )}
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Los subtítulos flotantes cambian al instante sin cortar ni recargar el video y también aparecen en pantalla completa. Si ves doble subtítulo, apaga <strong>CC</strong> dentro de El Sitio.
+                  </p>
                 </>
               ) : (
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  El reproductor nativo de <strong>El Sitio</strong> ya incluye su propio menú de subtítulos <strong>CC</strong> en español. Solo selecciona una pista aquí si necesitas traducir un subtítulo del inglés a tu idioma.
+                  Elige cualquier versión de la lista para activarla al instante como <strong>subtítulo flotante</strong> sin reiniciar el video, o selecciona una pista en inglés para traducir la película o episodio completo a tu idioma.
                 </p>
               )}
             </div>

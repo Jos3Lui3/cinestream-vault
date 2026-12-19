@@ -10,12 +10,41 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: '1.0.25',
+    versionCode: 24,
+    channel: 'apk',
+    date: 'Dic 2026',
+    title: 'Subtítulos flotantes instantáneos en Web y pantalla completa Android + Traductor de película completa + Dominios dinámicos en APK',
+    isCurrent: true,
+    highlights: [
+      'Selector de subtítulos reconstruido en Android móvil y Web: ahora cada pista de OpenSubtitles se activa al instante como subtítulo flotante sin cortar, pausar ni recargar el reproductor de El Sitio, y al cambiar entre versiones ya probadas el cambio es inmediato.',
+      'Subtítulos flotantes nativos en pantalla completa en Android móvil y tablets: las líneas aparecen centradas sobre el video horizontal sin bloquear gestos ni controles, con ajuste de tamaño (A / A+ / TV) y sincronización fina (-0.5s / +0.5s).',
+      'Traductor de subtítulos reconstruido para traducir la película o episodio COMPLETO (hasta 3,000 líneas por lotes en paralelo y caché rápida), eliminando el antiguo límite de las primeras 60 líneas.',
+      'Sincronización exacta del reloj de subtítulos flotantes con el segundo real de reproducción y pausa automática cuando pausas el video.',
+      'Lista blanca dinámica de espejos oficiales en el APK (Android y Fire TV): cuando El Sitio cambia de dominio en el directorio oficial, el bloqueador nativo autoriza el nuevo espejo automáticamente sin tener que recompilar el APK.',
+      'Requiere recompilar el APK v1.0.25 (código 24) en GitHub Actions y actualizar encima en Android / Fire TV (además de publicar la Web) para activar los subtítulos flotantes en pantalla completa nativa y la lista blanca dinámica.',
+    ],
+  },
+  {
+    version: '1.0.24.1',
+    versionCode: 23,
+    channel: 'web',
+    date: 'Dic 2026',
+    title: 'Buscador global de capítulos (#) en todas las series, arreglo de Pantalla Completa en Android y blindaje de dominios en la nube',
+    highlights: [
+      'Buscador rápido de episodios en todas las series y animes (en la ficha y dentro del reproductor): escribe el número corrido (ej. 720), un código de temporada (T17E92 / 17x92) o parte del título para saltar directo al capítulo exacto (incluyendo vecinos ±1 por si hay especiales).',
+      'Rangos de capítulos globales (#628–745) en las pestañas de temporadas y etiqueta # en cada episodio para ubicarte al instante en series largas.',
+      'Corregido el botón «Pantalla Completa» / «Salir» en Android y Web: ahora sincroniza con la pantalla completa real del dispositivo y ya no se invierte al entrar o salir desde el reproductor de El Sitio.',
+      'Blindaje automático de dominios en la nube: tu cuenta sincronizada nunca restaura un espejo marcado como retirado/caído en el directorio oficial y revisa el estado automáticamente cada 30 minutos.',
+      'Actualización 100% Web: solo pulsa Publicar sin volver a compilar el APK.',
+    ],
+  },
+  {
     version: '1.0.24',
     versionCode: 23,
     channel: 'apk',
     date: 'Dic 2026',
     title: 'Selector de subtítulos en vivo + Motor multi-BD de créditos y salto a escenas post-créditos',
-    isCurrent: true,
     highlights: [
       'En Fire TV Stick, al pulsar «CC» en la barra del reproductor nativo se abre directo «Versión subtítulo» para cambiar en vivo entre la pista de El Sitio y hasta 10 versiones distintas en español de OpenSubtitles (WEB-DL, BluRay, Exacta, etc.) sin cortar el video ni perder el segundo actual.',
       'Motor de créditos finales y escenas post-créditos reconstruido con respaldo automático entre 4 bases de datos reales en paralelo (TheIntroDB v2, IntroDB.app, IMDb y AniSkip): si una falla o no tiene el título, consulta automáticamente las demás.',
