@@ -380,6 +380,145 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDramaProgress(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dramaId',
+          'key',
+          'source',
+          'itemId',
+          'title',
+          'lastEpisodeNumber',
+          'elapsedSeconds',
+          'durationSeconds',
+          'watchedEpisodes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'dramaId',
+          'key',
+          'source',
+          'itemId',
+          'title',
+          'subtitle',
+          'thumbnail',
+          'lastEpisodeLabel',
+          'lastEpisodeNumber',
+          'lastVideoId',
+          'lastAlbumKey',
+          'elapsedSeconds',
+          'durationSeconds',
+          'watchedEpisodes',
+          'year',
+          'rating',
+          'countryCode',
+          'countryLabel',
+          'originalTitle',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.dramaId, 2, 128)
+        && data.dramaId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.dramaId == docId
+        && isStringBounded(data.key, 2, 128)
+        && data.source in ['imdb_novela', 'pandrama']
+        && isStringBounded(data.itemId, 1, 128)
+        && isStringBounded(data.title, 1, 180)
+        && (!('subtitle' in data) || isStringBounded(data.subtitle, 0, 180))
+        && (!('thumbnail' in data) || isStringBounded(data.thumbnail, 0, 512))
+        && (!('lastEpisodeLabel' in data) || isStringBounded(data.lastEpisodeLabel, 0, 180))
+        && data.lastEpisodeNumber is number && data.lastEpisodeNumber >= 0 && data.lastEpisodeNumber <= 5000
+        && (!('lastVideoId' in data) || isStringBounded(data.lastVideoId, 0, 128))
+        && (!('lastAlbumKey' in data) || isStringBounded(data.lastAlbumKey, 0, 128))
+        && data.elapsedSeconds is number && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && isBoundedStringList(data.watchedEpisodes, 500)
+        && (!('year' in data) || isStringBounded(data.year, 0, 20))
+        && (!('rating' in data) || isStringBounded(data.rating, 0, 16))
+        && (!('countryCode' in data) || isStringBounded(data.countryCode, 0, 16))
+        && (!('countryLabel' in data) || isStringBounded(data.countryLabel, 0, 64))
+        && (!('originalTitle' in data) || isStringBounded(data.originalTitle, 0, 180))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDramaList(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'name',
+          'isDefault',
+          'items',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'name',
+          'isDefault',
+          'items',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.id)
+        && data.id == docId
+        && isStringBounded(data.name, 1, 80)
+        && data.isDefault is bool
+        && isBoundedMapList(data.items, 150)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDramaUnavailable(data, userId, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'imdbId',
+          'title',
+          'checkedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'imdbId',
+          'title',
+          'originalTitle',
+          'year',
+          'rating',
+          'poster',
+          'countryCode',
+          'countryLabel',
+          'checkedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isStringBounded(data.imdbId, 2, 64)
+        && data.imdbId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.imdbId == docId
+        && isStringBounded(data.title, 1, 180)
+        && (!('originalTitle' in data) || isStringBounded(data.originalTitle, 0, 180))
+        && (!('year' in data) || isStringBounded(data.year, 0, 20))
+        && (!('rating' in data) || isStringBounded(data.rating, 0, 16))
+        && (!('poster' in data) || isStringBounded(data.poster, 0, 512))
+        && (!('countryCode' in data) || isStringBounded(data.countryCode, 0, 16))
+        && (!('countryLabel' in data) || isStringBounded(data.countryLabel, 0, 64))
+        && data.checkedAtMs is number && data.checkedAtMs >= 0 && data.checkedAtMs <= 9999999999999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection Match Blocks
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedOwner(userId);
@@ -703,6 +842,141 @@ service cloud.firestore {
             'season',
             'episode',
             'viewedAtIso',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4h. Dramas Playback Progress & Video Position Subcollection
+      match /dramaProgress/{dramaId} {
+        allow get: if isValidId(userId) && isValidId(dramaId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(dramaId)
+          && isValidDramaProgress(incoming(), userId, dramaId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(dramaId)
+          && isValidDramaProgress(incoming(), userId, dramaId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dramaId == existing().dramaId
+          && incoming().key == existing().key
+          && incoming().source == existing().source
+          && incoming().itemId == existing().itemId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update video playback timestamp position
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'elapsedSeconds',
+              'durationSeconds',
+              'updatedAt'
+            ])
+            ||
+            // Action: Full chapter / metadata progress update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'subtitle',
+              'thumbnail',
+              'lastEpisodeLabel',
+              'lastEpisodeNumber',
+              'lastVideoId',
+              'lastAlbumKey',
+              'elapsedSeconds',
+              'durationSeconds',
+              'watchedEpisodes',
+              'year',
+              'rating',
+              'countryCode',
+              'countryLabel',
+              'originalTitle',
+              'updatedAt'
+            ])
+          )
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(dramaId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4i. Personal Dramas Lists Subcollection
+      match /dramaLists/{listId} {
+        allow get: if isValidId(userId) && isValidId(listId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && isValidDramaList(incoming(), userId, listId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && isValidDramaList(incoming(), userId, listId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().isDefault == existing().isDefault
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'items',
+            'updatedAt'
+          ])
+          && hasValidParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(listId)
+          && hasValidParentVault(userId);
+      }
+
+      // 4j. Unavailable Novelas Tracking Subcollection
+      match /dramaUnavailable/{imdbId} {
+        allow get: if isValidId(userId) && isValidId(imdbId) && isVerifiedOwner(userId) && hasValidParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidDramaUnavailable(incoming(), userId, imdbId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(imdbId)
+          && isValidDramaUnavailable(incoming(), userId, imdbId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().imdbId == existing().imdbId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'originalTitle',
+            'year',
+            'rating',
+            'poster',
+            'countryCode',
+            'countryLabel',
+            'checkedAtMs',
             'updatedAt'
           ])
           && hasValidParentVault(userId);

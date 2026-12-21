@@ -128,5 +128,45 @@ export const DIRTY_DOZEN_SECURITY_TESTS: DirtyDozenCase[] = [
     parentExists: true,
     payload: { ownerId: 'alice', id: 'src-xss', url: 'javascript:alert(1)' },
     expected: 'PERMISSION_DENIED'
+  },
+  {
+    id: 13,
+    name: 'Dramas progress out-of-range elapsedSeconds & shadow field rejected',
+    path: '/users/alice/dramaProgress/novela_tt1667477',
+    operation: 'create',
+    auth: { uid: 'alice', email_verified: true },
+    parentExists: true,
+    payload: {
+      ownerId: 'alice',
+      dramaId: 'novela_tt1667477',
+      elapsedSeconds: 999999,
+      isAdmin: true
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    id: 14,
+    name: 'Dramas list non-map items value poisoning rejected',
+    path: '/users/alice/dramaLists/favoritas',
+    operation: 'create',
+    auth: { uid: 'alice', email_verified: true },
+    parentExists: true,
+    payload: {
+      ownerId: 'alice',
+      id: 'favoritas',
+      name: 'Favoritas',
+      isDefault: true,
+      items: ['not-a-map']
+    },
+    expected: 'PERMISSION_DENIED'
+  },
+  {
+    id: 15,
+    name: 'Cross-user read on dramaUnavailable blocked',
+    path: '/users/alice/dramaUnavailable/tt1667477',
+    operation: 'get',
+    auth: { uid: 'bob', email_verified: true },
+    parentExists: true,
+    expected: 'PERMISSION_DENIED'
   }
 ];

@@ -5,7 +5,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export const WEB_APP_VERSION = '1.0.26';
+export const WEB_APP_VERSION = '1.0.37';
 
 export interface NativeAndroidBridgeInfo {
   isNativeApp: boolean;
@@ -44,6 +44,7 @@ declare global {
       downloadAndInstallUpdate?: (downloadUrl: string) => void;
       hideKeyboard?: () => void;
       setKeepScreenOn?: (keepOn: boolean) => void;
+      setLandscapeFullscreen?: (enabled: boolean) => void;
     };
   }
 }

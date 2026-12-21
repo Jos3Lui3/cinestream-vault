@@ -87,6 +87,9 @@ class MainActivity : AppCompatActivity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var isWebLandscapeFullscreen: Boolean = false
+    private var mobileFsZoomBtn: TextView? = null
+    private var mobileFsZoomMode: Int = 0
     private var activePopupWebView: WebView? = null
     private var nativeTvPlayer: NativeTvPlayerOverlay? = null
     private var appUpdateManager: AppUpdateManager? = null
@@ -436,14 +439,28 @@ class MainActivity : AppCompatActivity() {
             "vidlink.pro",
             "multiembed.mov",
             "superembed.stream",
-            "moviesapi.club"
+            "moviesapi.club",
+            "vk.com",
+            "vkvideo.ru",
+            "vk.ru",
+            "vk-cdn.net",
+            "vkuservideo.net",
+            "vkuservideo.com",
+            "userapi.com",
+            "mycdn.me",
+            "pandrama.com",
+            "pandrama.tv",
+            "ok.ru",
+            "odnoklassniki.ru"
         )
 
-        // Trusted Google Auth / Firebase popup domains allowed inside OAuth overlay (Android Mobile)
+        // Trusted Google Auth / Firebase / Trakt popup domains allowed inside OAuth overlay (Android Mobile)
         private val AUTH_POPUP_HOSTS = listOf(
             "accounts.google.com",
             "accounts.youtube.com",
             "apis.google.com",
+            "myaccount.google.com",
+            "play.google.com",
             "firebaseapp.com",
             "web.app",
             "google.com",
@@ -454,7 +471,13 @@ class MainActivity : AppCompatActivity() {
             "g.co",
             "run.app",
             "trakt.tv",
-            "auth.trakt.tv"
+            "auth.trakt.tv",
+            "cloudflare.com",
+            "challenges.cloudflare.com",
+            "hcaptcha.com",
+            "recaptcha.net",
+            "appleid.apple.com",
+            "id.apple.com"
         )
 
         // Clean modern Chrome Mobile UA (matches Blink WebView engine without "; wv)" token)
@@ -468,15 +491,15 @@ class MainActivity : AppCompatActivity() {
 
         // Screen wake-lock is dynamically toggled ONLY during active video playback so Android/Fire TV can sleep & turn off the TV on inactivity
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (isFireOrAndroidTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
         }
 
         rootContainer = FrameLayout(this).apply {
@@ -498,6 +521,8 @@ class MainActivity : AppCompatActivity() {
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             isClickable = true
+            clipChildren = true
+            clipToPadding = true
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -636,6 +661,10 @@ class MainActivity : AppCompatActivity() {
             val fsOverlay = buildMobileFullscreenPromptOverlay()
             mobileFsOverlayCard = fsOverlay
             rootContainer.addView(fsOverlay)
+
+            val fsZoomBtn = buildMobileFullscreenZoomButton()
+            mobileFsZoomBtn = fsZoomBtn
+            rootContainer.addView(fsZoomBtn)
         }
         setContentView(rootContainer)
 
@@ -645,7 +674,8 @@ class MainActivity : AppCompatActivity() {
         insetsController.isAppearanceLightNavigationBars = false
 
         // Strictly constrain WebView & Auth overlay between status bar (top) and navigation bar / keyboard (bottom)
-        // so Samsung/Android < O ||| buttons NEVER overlap La App's bottom navigation tabs!
+        // so Samsung/Android < O ||| buttons NEVER overlap La App's bottom navigation tabs —
+        // while allowing true edge-to-edge full-screen when isWebLandscapeFullscreen is active!
         if (!isFireOrAndroidTv) {
             ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, windowInsets ->
                 val bars = windowInsets.getInsets(
@@ -659,10 +689,14 @@ class MainActivity : AppCompatActivity() {
                             FrameLayout.LayoutParams.MATCH_PARENT,
                             FrameLayout.LayoutParams.MATCH_PARENT
                         )
-                    if (lp.leftMargin != bars.left || lp.topMargin != bars.top ||
-                        lp.rightMargin != bars.right || lp.bottomMargin != bars.bottom
+                    val targetLeft = if (targetView === webView && isWebLandscapeFullscreen) 0 else bars.left
+                    val targetTop = if (targetView === webView && isWebLandscapeFullscreen) 0 else bars.top
+                    val targetRight = if (targetView === webView && isWebLandscapeFullscreen) 0 else bars.right
+                    val targetBottom = if (targetView === webView && isWebLandscapeFullscreen) 0 else bars.bottom
+                    if (lp.leftMargin != targetLeft || lp.topMargin != targetTop ||
+                        lp.rightMargin != targetRight || lp.bottomMargin != targetBottom
                     ) {
-                        lp.setMargins(bars.left, bars.top, bars.right, bars.bottom)
+                        lp.setMargins(targetLeft, targetTop, targetRight, targetBottom)
                         targetView.layoutParams = lp
                     }
                 }
@@ -1504,6 +1538,12 @@ class MainActivity : AppCompatActivity() {
                 setScreenWakeLock(true)
                 if (!isFireOrAndroidTv) {
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    mobileFsZoomMode = 0
+                    applyMobileFsZoomMode()
+                    mobileFsZoomBtn?.apply {
+                        visibility = View.VISIBLE
+                        bringToFront()
+                    }
                     refreshMobileFsSubtitleVisibility()
                     refreshMobileFsOverlayVisibility()
                 }
@@ -1571,7 +1611,9 @@ class MainActivity : AppCompatActivity() {
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
                     settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.setSupportMultipleWindows(true)
+                    // Keep false inside auth popup so child OAuth flows (e.g. Trakt -> Sign in with Google)
+                    // load seamlessly in the same WebView instead of dropping unhandled child windows!
+                    settings.setSupportMultipleWindows(false)
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -1582,7 +1624,7 @@ class MainActivity : AppCompatActivity() {
                 cookieManager.setAcceptThirdPartyCookies(popupWebView, true)
 
                 val statusLabel = TextView(this@MainActivity).apply {
-                    text = "Conectando con Google..."
+                    text = "Conectando..."
                     textSize = 14f
                     setTextColor(Color.WHITE)
                     layoutParams = LinearLayout.LayoutParams(
@@ -1593,11 +1635,14 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val cancelBtn = Button(this@MainActivity).apply {
-                    text = "Cancelar"
+                    text = "Cerrar"
                     setTextColor(Color.parseColor("#090A0F"))
                     setBackgroundColor(Color.parseColor("#F59E0B"))
                     setPadding(28, 12, 28, 12)
-                    setOnClickListener { closeAuthPopup() }
+                    setOnClickListener {
+                        closeAuthPopup()
+                        notifyWebViewTraktOAuthDone()
+                    }
                 }
 
                 val headerBar = LinearLayout(this@MainActivity).apply {
@@ -1623,7 +1668,17 @@ class MainActivity : AppCompatActivity() {
                     if (isBlockedAdHost(host)) return false
                     val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
                     return host == baseHost ||
+                        host.startsWith("accounts.google.") ||
                         AUTH_POPUP_HOSTS.any { host == it || host.endsWith(".$it") }
+                }
+
+                fun isTraktCallbackUrl(rawUrl: String?): Boolean {
+                    if (rawUrl.isNullOrBlank()) return false
+                    val parsed = Uri.parse(rawUrl)
+                    val host = parsed.host?.lowercase() ?: ""
+                    val path = parsed.path?.lowercase() ?: ""
+                    val baseHost = Uri.parse(getConfiguredServerUrl()).host?.lowercase() ?: ""
+                    return host == baseHost && path.startsWith("/auth/callback")
                 }
 
                 popupWebView.webViewClient = object : WebViewClient() {
@@ -1631,12 +1686,24 @@ class MainActivity : AppCompatActivity() {
                         v: WebView?,
                         req: WebResourceRequest?
                     ): Boolean {
-                        val urlStr = req?.url?.toString()
-                        if (!isAllowedAuthUrl(urlStr)) {
-                            closeAuthPopup()
+                        // Never close or block subframe captcha / Google iframe navigations
+                        if (req?.isForMainFrame != true) {
+                            return false
+                        }
+                        val urlStr = req.url?.toString() ?: return false
+                        val scheme = req.url?.scheme?.lowercase() ?: ""
+                        // Ignore Android passkey/app intents cleanly without closing the active login window
+                        if (scheme != "http" && scheme != "https" && scheme != "about") {
                             return true
                         }
-                        if (!urlStr.isNullOrBlank() && !urlStr.startsWith("about:")) {
+                        if (!isAllowedAuthUrl(urlStr)) {
+                            // Only auto-close if popup hasn't even appeared yet (blocks accidental ad popups)
+                            if (authPopupContainer.visibility != View.VISIBLE) {
+                                closeAuthPopup()
+                            }
+                            return true
+                        }
+                        if (!urlStr.startsWith("about:")) {
                             authPopupContainer.visibility = View.VISIBLE
                         }
                         return false
@@ -1649,15 +1716,17 @@ class MainActivity : AppCompatActivity() {
                     ) {
                         super.onPageStarted(v, url, favicon)
                         if (!isAllowedAuthUrl(url)) {
-                            closeAuthPopup()
+                            if (authPopupContainer.visibility != View.VISIBLE) {
+                                closeAuthPopup()
+                            }
                             return
                         }
                         if (!url.isNullOrBlank() && !url.startsWith("about:")) {
                             authPopupContainer.visibility = View.VISIBLE
-                            statusLabel.text = if (url.contains("trakt.tv", ignoreCase = true)) {
-                                "Iniciar sesión con Trakt"
-                            } else {
-                                "Iniciar sesión con Google"
+                            statusLabel.text = when {
+                                isTraktCallbackUrl(url) -> "Completando conexión con Trakt..."
+                                url.contains("trakt.tv", ignoreCase = true) -> "Iniciar sesión con Trakt"
+                                else -> "Iniciar sesión con Google"
                             }
                         }
                     }
@@ -1665,6 +1734,14 @@ class MainActivity : AppCompatActivity() {
                     override fun onPageFinished(v: WebView?, url: String?) {
                         super.onPageFinished(v, url)
                         CookieManager.getInstance().flush()
+                        if (isTraktCallbackUrl(url)) {
+                            v?.postDelayed({
+                                if (activePopupWebView == v) {
+                                    closeAuthPopup()
+                                    notifyWebViewTraktOAuthDone()
+                                }
+                            }, 450L)
+                        }
                     }
 
                     override fun onReceivedError(
@@ -1682,6 +1759,7 @@ class MainActivity : AppCompatActivity() {
                 popupWebView.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(window: WebView?) {
                         closeAuthPopup()
+                        notifyWebViewTraktOAuthDone()
                     }
                 }
 
@@ -1689,7 +1767,7 @@ class MainActivity : AppCompatActivity() {
                 authPopupContainer.addView(headerBar)
                 authPopupContainer.addView(popupWebView)
                 activePopupWebView = popupWebView
-                // Keep hidden until onPageStarted/shouldOverrideUrlLoading verifies a trusted Google/Firebase auth URL
+                // Keep hidden until onPageStarted/shouldOverrideUrlLoading verifies a trusted Google/Firebase/Trakt auth URL
                 authPopupContainer.visibility = View.GONE
 
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
@@ -1697,6 +1775,15 @@ class MainActivity : AppCompatActivity() {
                 resultMsg?.sendToTarget()
                 return true
             }
+        }
+    }
+
+    private fun notifyWebViewTraktOAuthDone() {
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('cinestream:trakt-oauth-done'));",
+                null
+            )
         }
     }
 
@@ -1715,18 +1802,96 @@ class MainActivity : AppCompatActivity() {
         if (customView == null) return
         mobileFsSubtitleView?.visibility = View.GONE
         mobileFsOverlayCard?.visibility = View.GONE
+        mobileFsZoomBtn?.visibility = View.GONE
+        mobileFsZoomMode = 0
+        customView?.apply {
+            scaleX = 1.0f
+            scaleY = 1.0f
+        }
         fullscreenContainer.removeAllViews()
         fullscreenContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
         customViewCallback?.onCustomViewHidden()
         customView = null
         customViewCallback = null
-        setScreenWakeLock(false)
-        if (!isFireOrAndroidTv) {
+        setScreenWakeLock(isWebLandscapeFullscreen)
+        if (!isFireOrAndroidTv && !isWebLandscapeFullscreen) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             exitImmersiveMode()
             ViewCompat.requestApplyInsets(rootContainer)
         }
+    }
+
+    private fun buildMobileFullscreenZoomButton(): TextView {
+        return TextView(this).apply {
+            text = "Normal"
+            visibility = View.GONE
+            alpha = 0.72f
+            elevation = dp(13).toFloat()
+            setTextColor(Color.parseColor("#FBBF24"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(190, 9, 10, 15))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(140, 245, 158, 11))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(14)
+                rightMargin = dp(16)
+            }
+            setOnClickListener {
+                mobileFsZoomMode = (mobileFsZoomMode + 1) % 4
+                applyMobileFsZoomMode()
+            }
+        }
+    }
+
+    private fun applyMobileFsZoomMode() {
+        val target = customView
+        val (sx, sy, label) = when (mobileFsZoomMode) {
+            1 -> Triple(1.22f, 1.22f, "Zoom")
+            2 -> Triple(1.42f, 1.42f, "Llenar")
+            3 -> Triple(1.36f, 1.06f, "Estirar")
+            else -> Triple(1.0f, 1.0f, "Normal")
+        }
+        target?.apply {
+            scaleX = sx
+            scaleY = sy
+        }
+        mobileFsZoomBtn?.text = label
+    }
+
+    private fun setWebLandscapeFullscreen(enabled: Boolean) {
+        if (isFireOrAndroidTv) {
+            setScreenWakeLock(enabled)
+            return
+        }
+        isWebLandscapeFullscreen = enabled
+        if (enabled) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            setScreenWakeLock(true)
+            enterImmersiveMode()
+            (webView.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                if (lp.leftMargin != 0 || lp.topMargin != 0 || lp.rightMargin != 0 || lp.bottomMargin != 0) {
+                    lp.setMargins(0, 0, 0, 0)
+                    webView.layoutParams = lp
+                }
+            }
+        } else {
+            if (customView == null) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                setScreenWakeLock(false)
+                exitImmersiveMode()
+            }
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
     }
 
     private fun dp(value: Int): Int {
@@ -2115,8 +2280,8 @@ class MainActivity : AppCompatActivity() {
     private fun setScreenWakeLock(keepOn: Boolean) {
         runOnUiThread {
             try {
-                // Never drop screen wake lock while Android native fullscreen video is active
-                val effectiveKeepOn = keepOn || customView != null
+                // Never drop screen wake lock while Android native or web landscape fullscreen video is active
+                val effectiveKeepOn = keepOn || customView != null || isWebLandscapeFullscreen
                 if (effectiveKeepOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
@@ -2147,7 +2312,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && (isFireOrAndroidTv || customView != null)) {
+        if (hasFocus && (isFireOrAndroidTv || customView != null || isWebLandscapeFullscreen)) {
             enterImmersiveMode()
         }
     }
@@ -2520,6 +2685,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setKeepScreenOn(keepOn: Boolean) {
             setScreenWakeLock(keepOn)
+        }
+
+        @JavascriptInterface
+        fun setLandscapeFullscreen(enabled: Boolean) {
+            runOnUiThread {
+                if (!isTrustedCurrentWebPage()) return@runOnUiThread
+                setWebLandscapeFullscreen(enabled)
+            }
         }
 
         @JavascriptInterface

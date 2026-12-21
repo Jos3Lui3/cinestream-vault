@@ -130,27 +130,75 @@ export const TraktConnectCard: React.FC<TraktConnectCardProps> = ({
   useEffect(() => {
     void refreshStatus();
 
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (!popupRef.current || event.source !== popupRef.current) return;
-      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+    const applyOAuthPayload = (payload: { type?: string; provider?: string; error?: string } | null) => {
+      if (!payload || payload.provider !== 'trakt') return;
+      if (payload.type === 'OAUTH_AUTH_SUCCESS') {
         stopPopupPolling();
         popupRef.current = null;
         setConnecting(false);
         setError(null);
         setFeedback('¡Cuenta de Trakt conectada con éxito!');
         void refreshStatus();
-      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+      } else if (payload.type === 'OAUTH_AUTH_ERROR') {
         stopPopupPolling();
         popupRef.current = null;
         setConnecting(false);
-        setError(event.data.error || 'No se pudo completar la vinculación con Trakt.');
+        setError(payload.error || 'No se pudo completar la vinculación con Trakt.');
       }
     };
 
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (popupRef.current && event.source && event.source !== popupRef.current) return;
+      applyOAuthPayload(event.data);
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== 'cinestream_trakt_oauth_result' || !event.newValue) return;
+      try {
+        const parsed = JSON.parse(event.newValue) as {
+          type?: string;
+          provider?: string;
+          error?: string;
+          ts?: number;
+        };
+        if (parsed.ts && Date.now() - parsed.ts < 60_000) {
+          applyOAuthPayload(parsed);
+        }
+      } catch {
+        // Ignore malformed storage value
+      }
+    };
+
+    const handleNativeOAuthDone = () => {
+      stopPopupPolling();
+      popupRef.current = null;
+      setConnecting(false);
+      void refreshStatus();
+    };
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('cinestream_trakt_oauth');
+        bc.onmessage = ev => applyOAuthPayload(ev.data);
+      }
+    } catch {
+      bc = null;
+    }
+
     window.addEventListener('message', handleMessage);
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('cinestream:trakt-oauth-done', handleNativeOAuthDone);
     return () => {
       window.removeEventListener('message', handleMessage);
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('cinestream:trakt-oauth-done', handleNativeOAuthDone);
+      try {
+        bc?.close();
+      } catch {
+        // Ignore close error
+      }
       stopPopupPolling();
       stopDevicePolling();
     };

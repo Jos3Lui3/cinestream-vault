@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -989,6 +990,456 @@ export function subscribeUserCloudVault(
       )
     );
   }
+
+  return () => {
+    for (const u of unsubs) {
+      try {
+        u();
+      } catch {
+        // Ignore unsubscribe error
+      }
+    }
+  };
+}
+
+// ============================================================================
+// DRAMAS CLOUD SYNC (Novelas & Doramas — Video Position, Lists & Unavailable)
+// ============================================================================
+
+export interface SyncedDramaProgressRecord {
+  key: string; // 'novela:<imdbId>' | 'dorama:<slug>'
+  source: 'imdb_novela' | 'pandrama';
+  itemId: string;
+  title: string;
+  subtitle: string;
+  thumbnail: string;
+  lastEpisodeLabel: string;
+  lastEpisodeNumber: number;
+  lastVideoId?: string;
+  lastAlbumKey?: string;
+  elapsedSeconds: number;
+  durationSeconds: number;
+  watchedEpisodes: string[];
+  year?: string;
+  rating?: string;
+  countryCode?: string;
+  countryLabel?: string;
+  originalTitle?: string;
+  updatedAtMs: number;
+}
+
+export interface SyncedDramaListItemMap {
+  key: string;
+  kind: 'novela' | 'dorama';
+  title: string;
+  subtitle: string;
+  poster: string;
+  rating: string;
+  year: string;
+  itemId: string;
+  countryCode: string;
+  originalTitle: string;
+  hasSpanishAudio: boolean;
+  addedAt: number;
+}
+
+export interface SyncedDramaListRecord {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  items: SyncedDramaListItemMap[];
+}
+
+export interface SyncedDramaUnavailableRecord {
+  imdbId: string;
+  title: string;
+  originalTitle: string;
+  year: string;
+  rating: string;
+  poster: string;
+  countryCode: string;
+  countryLabel: string;
+  checkedAtMs: number;
+}
+
+export interface DramasCloudSyncCallbacks {
+  onProgressChanged: (records: SyncedDramaProgressRecord[]) => void;
+  onListsChanged: (lists: SyncedDramaListRecord[]) => void;
+  onUnavailableChanged: (entries: SyncedDramaUnavailableRecord[]) => void;
+  onSyncActivity?: (isoTime: string) => void;
+}
+
+export function getDramaProgressDocId(key: string): string {
+  return sanitizeFirestoreId(key.replace(/:/g, '_'), 128, 'drama_item');
+}
+
+export async function upsertDramaProgressCloud(
+  uid: string,
+  record: SyncedDramaProgressRecord
+): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = getDramaProgressDocId(record.key);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/dramaProgress/${docId}`;
+  const ref = doc(db, 'users', uid, 'dramaProgress', docId);
+  const subSet = getSubSet(uid, 'dramaProgress');
+
+  const watchedEpisodes = Array.from(
+    new Set(
+      (record.watchedEpisodes || [])
+        .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+        .map(e => e.trim().slice(0, 64))
+    )
+  ).slice(0, 500);
+
+  const mutableFields = {
+    title: clampString(record.title, 180, 'Novela') || 'Novela',
+    subtitle: clampString(record.subtitle || '', 180),
+    thumbnail: clampString(record.thumbnail || '', 512),
+    lastEpisodeLabel: clampString(record.lastEpisodeLabel || '', 180),
+    lastEpisodeNumber: clampNumber(record.lastEpisodeNumber, 0, 5000, 1),
+    lastVideoId: clampString(record.lastVideoId || '', 128),
+    lastAlbumKey: clampString(record.lastAlbumKey || '', 128),
+    elapsedSeconds: clampNumber(Math.floor(record.elapsedSeconds || 0), 0, 86400, 0),
+    durationSeconds: clampNumber(Math.floor(record.durationSeconds || 0), 0, 86400, 0),
+    watchedEpisodes,
+    year: clampString(record.year || '', 20),
+    rating: clampString(record.rating || '', 16),
+    countryCode: clampString(record.countryCode || '', 16),
+    countryLabel: clampString(record.countryLabel || '', 64),
+    originalTitle: clampString(record.originalTitle || '', 180),
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    if (subSet.has(docId)) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        dramaId: docId,
+        key: clampString(record.key, 128, docId) || docId,
+        source: record.source === 'pandrama' ? 'pandrama' : 'imdb_novela',
+        itemId: clampString(record.itemId, 128, docId) || docId,
+        ...mutableFields,
+        createdAt: serverTimestamp()
+      });
+      subSet.add(docId);
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      subSet.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+}
+
+export async function updateDramaPlaybackPositionCloud(
+  uid: string,
+  dramaKey: string,
+  elapsedSeconds: number,
+  durationSeconds: number
+): Promise<boolean> {
+  if (!knownCloudVaultUsers.has(uid)) return false;
+  const docId = getDramaProgressDocId(dramaKey);
+  const subSet = getSubSet(uid, 'dramaProgress');
+  if (!subSet.has(docId)) return false;
+
+  const path = `users/${uid}/dramaProgress/${docId}`;
+  const ref = doc(db, 'users', uid, 'dramaProgress', docId);
+  try {
+    await updateDoc(ref, {
+      elapsedSeconds: clampNumber(Math.floor(elapsedSeconds || 0), 0, 86400, 0),
+      durationSeconds: clampNumber(Math.floor(durationSeconds || 0), 0, 86400, 0),
+      updatedAt: serverTimestamp()
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDramaProgressCloud(uid: string, dramaKey: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = getDramaProgressDocId(dramaKey);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/dramaProgress/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'dramaProgress', docId));
+    getSubSet(uid, 'dramaProgress').delete(docId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertDramaListCloud(
+  uid: string,
+  list: SyncedDramaListRecord
+): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(list.id, 128, `drama_list_${Date.now()}`);
+  const path = `users/${uid}/dramaLists/${docId}`;
+  const ref = doc(db, 'users', uid, 'dramaLists', docId);
+  const subSet = getSubSet(uid, 'dramaLists');
+
+  const safeItems: SyncedDramaListItemMap[] = (list.items || []).slice(0, 150).map(item => ({
+    key: clampString(item.key, 128, 'item') || 'item',
+    kind: item.kind === 'dorama' ? 'dorama' : 'novela',
+    title: clampString(item.title, 180, 'Título') || 'Título',
+    subtitle: clampString(item.subtitle || '', 120),
+    poster: clampString(item.poster || '', 512),
+    rating: clampString(item.rating || '', 16),
+    year: clampString(item.year || '', 20),
+    itemId: clampString(item.itemId || '', 128),
+    countryCode: clampString(item.countryCode || '', 16),
+    originalTitle: clampString(item.originalTitle || '', 180),
+    hasSpanishAudio: Boolean(item.hasSpanishAudio),
+    addedAt: clampNumber(item.addedAt || Date.now(), 0, 9999999999999, Date.now())
+  }));
+
+  const mutableFields = {
+    name: clampString(list.name, 80, 'Mi lista') || 'Mi lista',
+    items: safeItems,
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    if (subSet.has(docId)) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        id: docId,
+        isDefault: Boolean(list.isDefault),
+        ...mutableFields,
+        createdAt: serverTimestamp()
+      });
+      subSet.add(docId);
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      subSet.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+}
+
+export async function deleteDramaListCloud(uid: string, listId: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(listId, 128);
+  if (!docId) return;
+  const path = `users/${uid}/dramaLists/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'dramaLists', docId));
+    getSubSet(uid, 'dramaLists').delete(docId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertDramaUnavailableCloud(
+  uid: string,
+  entry: SyncedDramaUnavailableRecord
+): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(entry.imdbId, 64);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/dramaUnavailable/${docId}`;
+  const ref = doc(db, 'users', uid, 'dramaUnavailable', docId);
+  const subSet = getSubSet(uid, 'dramaUnavailable');
+
+  const mutableFields = {
+    title: clampString(entry.title, 180, 'Novela') || 'Novela',
+    originalTitle: clampString(entry.originalTitle || '', 180),
+    year: clampString(entry.year || '', 20),
+    rating: clampString(entry.rating || '', 16),
+    poster: clampString(entry.poster || '', 512),
+    countryCode: clampString(entry.countryCode || '', 16),
+    countryLabel: clampString(entry.countryLabel || '', 64),
+    checkedAtMs: clampNumber(entry.checkedAtMs || Date.now(), 0, 9999999999999, Date.now()),
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    if (subSet.has(docId)) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        imdbId: docId,
+        ...mutableFields,
+        createdAt: serverTimestamp()
+      });
+      subSet.add(docId);
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      subSet.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+}
+
+export async function deleteDramaUnavailableCloud(uid: string, imdbId: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const docId = sanitizeFirestoreId(imdbId, 64);
+  if (docId.length < 2) return;
+  const path = `users/${uid}/dramaUnavailable/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'dramaUnavailable', docId));
+    getSubSet(uid, 'dramaUnavailable').delete(docId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearDramaUnavailableCloud(uid: string): Promise<void> {
+  if (!knownCloudVaultUsers.has(uid)) return;
+  const colPath = `users/${uid}/dramaUnavailable`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'dramaUnavailable'),
+      where('ownerId', '==', uid),
+      limit(150)
+    );
+    const snap = await getDocs(q);
+    await Promise.all(
+      snap.docs.map(d => deleteDoc(doc(db, 'users', uid, 'dramaUnavailable', d.id)))
+    );
+    getSubSet(uid, 'dramaUnavailable').clear();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
+export function subscribeDramasCloudSync(
+  uid: string,
+  callbacks: DramasCloudSyncCallbacks
+): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  const notifyActivity = () => callbacks.onSyncActivity?.(new Date().toISOString());
+
+  // 1. Dramas Playback Progress & Video Position
+  const progressPath = `users/${uid}/dramaProgress`;
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'dramaProgress'), where('ownerId', '==', uid), limit(150)),
+      snap => {
+        const subSet = getSubSet(uid, 'dramaProgress');
+        subSet.clear();
+        const records: SyncedDramaProgressRecord[] = [];
+        snap.forEach(d => {
+          subSet.add(d.id);
+          const raw = d.data();
+          const updatedAtMs =
+            typeof raw.updatedAt?.toMillis === 'function'
+              ? raw.updatedAt.toMillis()
+              : Date.now();
+          records.push({
+            key: typeof raw.key === 'string' && raw.key ? raw.key : d.id,
+            source: raw.source === 'pandrama' ? 'pandrama' : 'imdb_novela',
+            itemId: typeof raw.itemId === 'string' ? raw.itemId : '',
+            title: typeof raw.title === 'string' ? raw.title : 'Novela',
+            subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
+            thumbnail: typeof raw.thumbnail === 'string' ? raw.thumbnail : '',
+            lastEpisodeLabel: typeof raw.lastEpisodeLabel === 'string' ? raw.lastEpisodeLabel : '',
+            lastEpisodeNumber: Number(raw.lastEpisodeNumber) || 1,
+            lastVideoId: typeof raw.lastVideoId === 'string' && raw.lastVideoId ? raw.lastVideoId : undefined,
+            lastAlbumKey: typeof raw.lastAlbumKey === 'string' && raw.lastAlbumKey ? raw.lastAlbumKey : undefined,
+            elapsedSeconds: Number(raw.elapsedSeconds) || 0,
+            durationSeconds: Number(raw.durationSeconds) || 0,
+            watchedEpisodes: Array.isArray(raw.watchedEpisodes) ? raw.watchedEpisodes : [],
+            year: typeof raw.year === 'string' ? raw.year : '',
+            rating: typeof raw.rating === 'string' ? raw.rating : '',
+            countryCode: typeof raw.countryCode === 'string' ? raw.countryCode : '',
+            countryLabel: typeof raw.countryLabel === 'string' ? raw.countryLabel : '',
+            originalTitle: typeof raw.originalTitle === 'string' ? raw.originalTitle : '',
+            updatedAtMs
+          });
+        });
+        callbacks.onProgressChanged(records);
+        notifyActivity();
+      },
+      error => handleFirestoreError(error, OperationType.LIST, progressPath)
+    )
+  );
+
+  // 2. Personal Dramas Lists
+  const listsPath = `users/${uid}/dramaLists`;
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'dramaLists'), where('ownerId', '==', uid), limit(30)),
+      snap => {
+        const subSet = getSubSet(uid, 'dramaLists');
+        subSet.clear();
+        const lists: SyncedDramaListRecord[] = [];
+        snap.forEach(d => {
+          subSet.add(d.id);
+          const raw = d.data();
+          const rawItems = Array.isArray(raw.items) ? raw.items : [];
+          lists.push({
+            id: typeof raw.id === 'string' && raw.id ? raw.id : d.id,
+            name: typeof raw.name === 'string' && raw.name ? raw.name : 'Mi lista',
+            isDefault: Boolean(raw.isDefault),
+            items: rawItems
+              .filter((x: unknown): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+              .map((x: Record<string, unknown>): SyncedDramaListItemMap => ({
+                key: String(x.key || ''),
+                kind: x.kind === 'dorama' ? 'dorama' : 'novela',
+                title: String(x.title || 'Título'),
+                subtitle: String(x.subtitle || ''),
+                poster: String(x.poster || ''),
+                rating: String(x.rating || ''),
+                year: String(x.year || ''),
+                itemId: String(x.itemId || ''),
+                countryCode: String(x.countryCode || ''),
+                originalTitle: String(x.originalTitle || ''),
+                hasSpanishAudio: Boolean(x.hasSpanishAudio),
+                addedAt: Number(x.addedAt) || Date.now()
+              }))
+              .filter(x => x.key.length > 0)
+          });
+        });
+        callbacks.onListsChanged(lists);
+        notifyActivity();
+      },
+      error => handleFirestoreError(error, OperationType.LIST, listsPath)
+    )
+  );
+
+  // 3. Unavailable Novelas Tracking
+  const unavailPath = `users/${uid}/dramaUnavailable`;
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'dramaUnavailable'), where('ownerId', '==', uid), limit(150)),
+      snap => {
+        const subSet = getSubSet(uid, 'dramaUnavailable');
+        subSet.clear();
+        const entries: SyncedDramaUnavailableRecord[] = [];
+        snap.forEach(d => {
+          subSet.add(d.id);
+          const raw = d.data();
+          entries.push({
+            imdbId: typeof raw.imdbId === 'string' && raw.imdbId ? raw.imdbId : d.id,
+            title: typeof raw.title === 'string' ? raw.title : 'Novela',
+            originalTitle: typeof raw.originalTitle === 'string' ? raw.originalTitle : '',
+            year: typeof raw.year === 'string' ? raw.year : '',
+            rating: typeof raw.rating === 'string' ? raw.rating : '',
+            poster: typeof raw.poster === 'string' ? raw.poster : '',
+            countryCode: typeof raw.countryCode === 'string' ? raw.countryCode : '',
+            countryLabel: typeof raw.countryLabel === 'string' ? raw.countryLabel : '',
+            checkedAtMs: Number(raw.checkedAtMs) || Date.now()
+          });
+        });
+        callbacks.onUnavailableChanged(entries);
+        notifyActivity();
+      },
+      error => handleFirestoreError(error, OperationType.LIST, unavailPath)
+    )
+  );
 
   return () => {
     for (const u of unsubs) {

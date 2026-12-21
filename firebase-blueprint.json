@@ -582,6 +582,250 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DramaProgressDoc": {
+      "title": "DramaProgressDoc",
+      "description": "Synced playback chapter, exact video timestamp (seconds), and watched episodes for a Novela or Dorama owned by a verified user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dramaId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128
+        },
+        "source": {
+          "type": "string",
+          "enum": ["imdb_novela", "pandrama"]
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "thumbnail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "lastEpisodeLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "lastEpisodeNumber": {
+          "type": "number"
+        },
+        "lastVideoId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastAlbumKey": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "elapsedSeconds": {
+          "type": "number"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "watchedEpisodes": {
+          "type": "array",
+          "description": "Bounded list (max 500) of watched episode identifiers."
+        },
+        "year": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "rating": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "countryCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "countryLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "originalTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dramaId",
+        "key",
+        "source",
+        "itemId",
+        "title",
+        "lastEpisodeNumber",
+        "elapsedSeconds",
+        "durationSeconds",
+        "watchedEpisodes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DramaListDoc": {
+      "title": "DramaListDoc",
+      "description": "Personal Dramas list (Favoritas, Por ver, Terminadas, or custom) storing bounded novela/dorama maps.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (max 150) of saved novela/dorama metadata maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "isDefault",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DramaUnavailableDoc": {
+      "title": "DramaUnavailableDoc",
+      "description": "Novela hidden from carousels because no complete VK playlist was found yet, synced so it can be rechecked across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "imdbId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "originalTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "year": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "rating": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "poster": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "countryCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "countryLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "checkedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "imdbId",
+        "title",
+        "checkedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -616,6 +860,18 @@
     "/users/{userId}/watchHistory/{imdbId}": {
       "schema": { "$ref": "#/entities/WatchHistoryDoc" },
       "description": "Permanent history of opened or played titles synced across devices."
+    },
+    "/users/{userId}/dramaProgress/{dramaId}": {
+      "schema": { "$ref": "#/entities/DramaProgressDoc" },
+      "description": "Synced Novela and Dorama chapter + exact video position (seconds) progress."
+    },
+    "/users/{userId}/dramaLists/{listId}": {
+      "schema": { "$ref": "#/entities/DramaListDoc" },
+      "description": "Personal Dramas lists (Favoritas, Por ver, Terminadas, and custom lists)."
+    },
+    "/users/{userId}/dramaUnavailable/{imdbId}": {
+      "schema": { "$ref": "#/entities/DramaUnavailableDoc" },
+      "description": "Novelas hidden from carousels pending complete VK playlist availability."
     }
   }
 }

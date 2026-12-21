@@ -188,6 +188,7 @@ export interface UiDictionary {
     explore: string;
     trending: string;
     anime: string;
+    dramas: string;
     sports: string;
     lists: string;
     settings: string;
@@ -281,6 +282,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       explore: 'Inicio',
       trending: 'Catálogo IMDb',
       anime: 'Anime',
+      dramas: 'Dramas',
       sports: 'Deportes',
       lists: 'Mis Listas',
       settings: 'Ajustes',
@@ -380,6 +382,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       explore: 'Home',
       trending: 'IMDb Catalog',
       anime: 'Anime',
+      dramas: 'Dramas',
       sports: 'Sports',
       lists: 'My Lists',
       settings: 'Settings',
@@ -479,6 +482,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       explore: 'Início',
       trending: 'Catálogo IMDb',
       anime: 'Anime',
+      dramas: 'Dramas',
       sports: 'Esportes',
       lists: 'Minhas Listas',
       settings: 'Ajustes',

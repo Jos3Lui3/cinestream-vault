@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { registerTraktRoutes } from './server/traktOAuth.ts';
 import { registerMediaExtrasRoutes } from './server/mediaExtrasRouter.ts';
+import { registerDramasRoutes } from './server/dramasRoutes.ts';
 import { resolveSkipAndPostCredits } from './server/skipSegmentsService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -8248,8 +8249,14 @@ Reglas:
     max: 60,
     message: 'Límite temporal de consultas de extras alcanzado. Espera un momento.'
   });
+  const dramasLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    max: 90,
+    message: 'Demasiadas consultas en Novelas y Dramas. Espera unos segundos.'
+  });
   registerTraktRoutes(app, traktLimiter);
   registerMediaExtrasRoutes(app, extrasLimiter);
+  registerDramasRoutes(app, dramasLimiter);
 
   const distPath = path.resolve(__dirname, 'dist');
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));

@@ -180,32 +180,55 @@ function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): strin
       };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
   const statusText = success
-    ? 'Cuenta de Trakt vinculada correctamente. Esta ventana se cerrará automáticamente.'
+    ? '¡Cuenta de Trakt vinculada correctamente! Cerrando esta ventana...'
     : 'No se pudo completar la vinculación con Trakt. Puedes cerrar esta ventana e intentar de nuevo.';
 
   return `<!doctype html>
 <html lang="es">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Trakt OAuth — CineStream Vault</title>
     <style>
-      body { background:#07080C; color:#f1f5f9; font-family:system-ui,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:24px; text-align:center; }
-      p { max-width:420px; line-height:1.5; font-size:15px; }
+      body { background:#07080C; color:#f1f5f9; font-family:system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; min-height:100vh; margin:0; padding:24px; text-align:center; }
+      p { max-width:420px; line-height:1.5; font-size:15px; margin:0; }
+      button { background:#F59E0B; color:#090A0F; border:0; border-radius:12px; padding:12px 22px; font-weight:700; font-size:14px; cursor:pointer; }
     </style>
   </head>
   <body>
     <script>
       (function () {
         var msg = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            var bc = new BroadcastChannel('cinestream_trakt_oauth');
+            bc.postMessage(msg);
+            bc.close();
+          }
+        } catch (e) {}
+        try {
+          localStorage.setItem('cinestream_trakt_oauth_result', JSON.stringify({
+            type: msg.type,
+            provider: msg.provider,
+            error: msg.error || '',
+            ts: Date.now()
+          }));
+        } catch (e) {}
+        try {
+          if (window.opener) {
+            window.opener.postMessage(msg, window.location.origin);
+          }
+        } catch (e) {}
+        try {
           window.close();
-        } else {
-          window.location.href = '/';
-        }
+        } catch (e) {}
+        setTimeout(function () {
+          try { window.close(); } catch (e) {}
+        }, 250);
       })();
     </script>
     <p>${statusText}</p>
+    <button type="button" onclick="window.close()">Volver a La App</button>
   </body>
 </html>`;
 }

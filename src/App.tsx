@@ -59,6 +59,7 @@ import { MediaDetailModal } from './components/MediaDetailModal';
 import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
 import { SportsHubView } from './components/SportsHubView';
 import { AnimeHubView } from './components/AnimeHubView';
+import { DramasHubView } from './components/DramasHubView';
 import { LongPressCard } from './components/LongPressCard';
 import { MediaQuickActionsSheet } from './components/MediaQuickActionsSheet';
 import { PersonProfileModal, PersonRoleHint } from './components/PersonProfileModal';
@@ -144,7 +145,7 @@ import {
   upsertWatchProgressCloud
 } from './utils/cloudSync';
 
-type NavTab = 'explore' | 'trending' | 'anime' | 'sports' | 'lists' | 'settings';
+type NavTab = 'explore' | 'trending' | 'anime' | 'dramas' | 'sports' | 'lists' | 'settings';
 
 const LOCAL_STORAGE_KEY = 'cinestream_vault_local_v2';
 const SPORTS_SOURCES_STORAGE_KEY = 'cinestream_custom_sports_sources_v2';
@@ -806,6 +807,7 @@ export default function App() {
   const [cloudUser, setCloudUser] = useState<CloudUserSummary | null>(null);
   const cloudUserRef = useRef<CloudUserSummary | null>(null);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
+  const [isCloudVaultReady, setIsCloudVaultReady] = useState<boolean>(false);
   const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -964,6 +966,7 @@ export default function App() {
         recentlyDeletedHistoryIdsRef.current.clear();
         setCloudUser(null);
         cloudUserRef.current = null;
+        setIsCloudVaultReady(false);
         setIsAuthReady(true);
         return;
       }
@@ -1007,6 +1010,7 @@ export default function App() {
           });
           if (cancelled) return;
         }
+        setIsCloudVaultReady(true);
 
         // Attach real-time onSnapshot listeners across all 7 collections
         unsubCloud = subscribeUserCloudVault(fbUser.uid, {
@@ -3027,7 +3031,11 @@ export default function App() {
   }, []);
 
   const activeTvRailSection: TvNavSection =
-    activeTab === 'explore' && activeSagasView.open ? 'sagas' : activeTab;
+    activeTab === 'explore' && activeSagasView.open
+      ? 'sagas'
+      : activeTab === 'dramas'
+      ? 'explore'
+      : activeTab;
 
   const handleSelectTvRailSection = (section: TvNavSection) => {
     if (section === 'search') {
@@ -3075,7 +3083,7 @@ export default function App() {
 
       {/* Top Bar Contract (Mobile & Desktop — hidden in clean Fire TV Mode & during active video playback) */}
       {!isTvMode && (
-      <header className={`${activePlayerItem ? 'hidden' : 'sticky'} top-0 z-30 flex items-center justify-between gap-8 px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80`}>
+      <header className={`${activePlayerItem ? 'hidden' : 'sticky'} top-0 z-30 flex items-center justify-between gap-4 lg:gap-6 px-4 lg:px-6 pt-[calc(0.875rem+env(safe-area-inset-top))] pb-3.5 bg-[#07080C]/90 backdrop-blur-md border-b border-slate-800/80`}>
         {/* Zone 1: Single text element Brand wordmark */}
         <a
           href="#explorar"
@@ -3085,18 +3093,19 @@ export default function App() {
             setActiveSagasView({ open: false, initialSagaId: null });
             setActiveTab('explore');
           }}
-          className="font-display text-xl font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
+          className="font-display text-lg lg:text-xl font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
         >
           CineStream Vault
         </a>
 
         {/* Zone 2: Clean single-line text navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+        <nav className="hidden md:flex items-center gap-3.5 lg:gap-5 text-xs lg:text-sm font-medium text-slate-400 overflow-x-auto scrollbar-none">
           {(
             [
               { id: 'explore', label: t.nav.explore },
               { id: 'trending', label: t.nav.trending },
               { id: 'anime', label: t.nav.anime },
+              { id: 'dramas', label: t.nav.dramas },
               { id: 'sports', label: t.nav.sports },
               { id: 'lists', label: t.nav.lists },
               { id: 'settings', label: t.nav.settings }
@@ -4482,6 +4491,14 @@ export default function App() {
           />
         )}
 
+        {/* TAB 2A-2: NOVELAS Y DRAMAS EN ESPAÑOL (IMDb -> VK VIDEO + PANDRAMA + FIRESTORE SYNC) */}
+        {activeTab === 'dramas' && (
+          <DramasHubView
+            cloudUid={isCloudVaultReady && cloudUser?.emailVerified ? cloudUser.uid : null}
+            onCloudSyncActivity={() => setLastCloudSyncAt(new Date().toISOString())}
+          />
+        )}
+
         {/* TAB 2B: DEPORTES EN VIVO, MARCADORES Y FUENTES PROPIAS */}
         {activeTab === 'sports' && <SportsHubView isTvMode={isTvMode} />}
 
@@ -4860,13 +4877,14 @@ export default function App() {
       {!isTvMode && !activePlayerItem && (
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 items-center min-h-[4rem] pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] px-1"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#07080C]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-7 items-center min-h-[4rem] pt-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))] px-0.5"
       >
         {(
           [
             { id: 'explore', label: t.nav.explore, icon: Compass },
             { id: 'trending', label: t.nav.mobileImdb, icon: Flame },
             { id: 'anime', label: t.nav.anime, icon: Sparkles },
+            { id: 'dramas', label: t.nav.dramas, icon: Tv },
             { id: 'sports', label: t.nav.sports, icon: Trophy },
             { id: 'lists', label: t.nav.mobileLists, icon: Bookmark },
             { id: 'settings', label: t.nav.settings, icon: Settings }
@@ -4890,12 +4908,12 @@ export default function App() {
                   setActiveTab(tab.id);
                 }
               }}
-              className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors ${
+              className={`min-h-[46px] min-w-0 px-0.5 flex flex-col items-center justify-center rounded-xl transition-colors ${
                 isCurrent ? 'text-amber-400 font-semibold' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <IconComp className="w-5 h-5" />
-              <span className="text-[10px] tracking-tight mt-1 whitespace-nowrap">
+              <IconComp className="w-[18px] h-[18px] shrink-0" />
+              <span className="text-[9px] leading-tight tracking-tight mt-1 whitespace-nowrap truncate max-w-full">
                 {tab.label}
               </span>
             </button>
